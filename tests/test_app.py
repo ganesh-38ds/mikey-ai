@@ -205,6 +205,158 @@ class MikeyAppTests(unittest.TestCase):
         t_list = self.client.get('/api/threads')
         self.assertEqual(len(t_list.json()['threads']), 0)
 
+    def test_tenglish_helpers_and_preferences(self):
+        import backend.routes as routes
+
+        self.assertEqual(routes.normalize_lang_code('tenglish'), 'tenglish')
+        self.assertEqual(routes.normalize_lang_code('te-en'), 'tenglish')
+        self.assertEqual(routes.normalize_lang_code('te-IN'), 'te')
+        self.assertEqual(routes.normalize_lang_code('en'), 'en')
+
+        self.assertTrue(routes.detect_tenglish_request('Reply to madam in telugu in english letters'))
+        self.assertTrue(routes.detect_tenglish_request('Can you explain in Tenglish?'))
+        self.assertFalse(routes.detect_tenglish_request('Explain Python decorators in English'))
+
+        self.assertEqual(routes.resolve_tts_voice('tenglish'), ('en-IN-PrabhatNeural', 'en'))
+        self.assertEqual(routes.resolve_tts_voice('te'), ('te-IN-MohanNeural', 'te'))
+        self.assertEqual(routes.resolve_tts_voice('en'), ('en-US-GuyNeural', 'en'))
+
+        intent_wx = routes.universal_intent_router('hyderabad lo ee roju vaatavaranam ela undi')
+        self.assertEqual(intent_wx['intent'], 'WEATHER')
+
+        intent_teng = routes.universal_intent_router('reply in telugu transliteration')
+        self.assertEqual(intent_teng['language'], 'tenglish')
+
+        # Substrings like 'know', 'explain', 'wait', 'in april' should not trigger live web search
+        non_live = routes.universal_intent_router('I know Python well, wait and explain recursion in april')
+        self.assertFalse(non_live['requires_live_data'])
+
+        live_news = routes.universal_intent_router('latest news today')
+        self.assertTrue(live_news['requires_live_data'])
+
+        world_news = routes.universal_intent_router('news in world wise')
+        self.assertTrue(world_news['requires_live_data'])
+        self.assertEqual(world_news['query'], 'world news')
+
+        sample_rss = '''<?xml version="1.0" encoding="UTF-8"?>
+        <rss><channel><item>
+          <title>Global Summit Update - Reuters</title>
+          <source>Reuters</source>
+          <pubDate>Sat, 19 Dec 2026 04:00:00 GMT</pubDate>
+          <link>https://news.google.com/rss/articles/abc</link>
+          <description>&lt;a href="https://example.com"&gt;Global Summit Update&lt;/a&gt;</description>
+        </item></channel></rss>'''
+        parsed = routes._parse_google_news_rss_xml(sample_rss, max_items=5)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]['source'], 'Reuters')
+        self.assertEqual(parsed[0]['snippet'], 'Global Summit Update')
+
+        teng_inst = routes.get_language_instruction('tenglish')
+        self.assertIn('Neeku em help kavali?', teng_inst)
+        self.assertIn('cheyyali (not cheyalsu)', teng_inst)
+
+        self.client.post('/signup', json={'username': 'tenguser', 'password': 'password123'})
+        prefs = self.client.post('/preferences', json={'lang': 'tenglish', 'tts_enabled': True, 'voice_input_enabled': True})
+        self.assertEqual(prefs.status_code, 200)
+        self.assertEqual(prefs.json()['lang'], 'tenglish')
+
+    @patch('backend.routes.call_ai_chat')
+    @patch('backend.routes.call_ai_chat_stream')
+    def test_tenglish_chat_and_stream_prompts(self, mock_stream, mock_chat):
+        mock_chat.return_value = "Hello Madam, nenu travelling lo unna."
+        mock_stream.return_value = iter(["Hello ", "Madam, nenu travelling lo unna."])
+
+        # 1. Explicit lang='tenglish' on /chat
+        res1 = self.client.post('/chat', json={
+            'message': 'Help me reply to madam',
+            'lang': 'tenglish',
+            'history': []
+        })
+        self.assertEqual(res1.status_code, 200)
+        sys_inst1 = mock_chat.call_args.kwargs['system_instruction']
+        self.assertIn('TENGLISH / TELUGU TRANSLITERATION', sys_inst1)
+
+        # 2. Auto-detection from message when lang='en'
+        res2 = self.client.post('/chat', json={
+            'message': 'Reply to madam in telugu using english letters',
+            'lang': 'en',
+            'history': []
+        })
+        self.assertEqual(res2.status_code, 200)
+        sys_inst2 = mock_chat.call_args.kwargs['system_instruction']
+        self.assertIn('TENGLISH / TELUGU TRANSLITERATION', sys_inst2)
+
+        # 3. /stream_chat with lang='tenglish'
+        res3 = self.client.post('/stream_chat', json={
+            'message': 'Explain Python in simple words',
+            'lang': 'tenglish',
+            'history': []
+        })
+        self.assertEqual(res3.status_code, 200)
+        self.assertEqual(res3.text, "Hello Madam, nenu travelling lo unna.")
+        stream_sys = mock_stream.call_args[0][1]
+        self.assertIn('TENGLISH / TELUGU TRANSLITERATION', stream_sys)
+
+    @patch('backend.routes.fetch_realtime_knowledge')
+    @patch('backend.routes.call_ai_chat')
+    @patch('backend.routes.call_ai_chat_stream')
+    def test_voice_mode_chat_and_stream(self, mock_stream, mock_chat, mock_live):
+        mock_live.return_value = [{'title': 'Sample News', 'source': 'News', 'link': 'https://example.com', 'snippet': 'Update'}]
+        mock_chat.return_value = "Hey! Everything is going great, how can I help?"
+        mock_stream.return_value = iter(["Hey! ", "Here is the live update in spoken form."])
+
+        # 1. /chat with voice_mode=True
+        res1 = self.client.post('/chat', json={
+            'message': 'Hey Mikey how are you doing',
+            'lang': 'en',
+            'voice_mode': True,
+            'history': []
+        })
+        self.assertEqual(res1.status_code, 200)
+        sys_inst = mock_chat.call_args.kwargs['system_instruction']
+        self.assertIn('REAL-TIME VOICE CONVERSATION MODE', sys_inst)
+
+        # 2. /stream_chat with voice_mode=True and live data omits markdown **Sources:** block
+        res2 = self.client.post('/stream_chat', json={
+            'message': 'Tell me latest tech news today',
+            'lang': 'tenglish',
+            'voice_mode': True,
+            'history': []
+        })
+        self.assertEqual(res2.status_code, 200)
+        self.assertNotIn('**Sources:**', res2.text)
+        stream_sys = mock_stream.call_args[0][1]
+        self.assertIn('REAL-TIME VOICE CONVERSATION MODE', stream_sys)
+        self.assertIn('TENGLISH / TELUGU TRANSLITERATION', stream_sys)
+
+    @patch('backend.routes._fetch_weather_wttr')
+    @patch('backend.routes._fetch_weather_owm')
+    @patch('backend.routes._fetch_weather_openmeteo')
+    def test_weather_endpoint_success_and_not_found(self, mock_meteo, mock_owm, mock_wttr):
+        mock_meteo.return_value = {
+            'city': 'China',
+            'country': 'CN',
+            'temp': 8,
+            'feels_like': 6,
+            'humidity': 62,
+            'description': 'Clear Sky',
+            'icon': '01d',
+            'wind': 9,
+        }
+        ok_res = self.client.post('/weather', json={'city': 'china'})
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertEqual(ok_res.json()['city'], 'China')
+        self.assertEqual(ok_res.json()['country'], 'CN')
+
+        mock_meteo.return_value = 'NOT_FOUND'
+        mock_owm.return_value = 'NOT_FOUND'
+        mock_wttr.return_value = None
+        nf_res = self.client.post('/weather', json={'city': 'notarealcityxyz'})
+        self.assertEqual(nf_res.status_code, 404)
+
+        empty_res = self.client.post('/weather', json={'city': '   '})
+        self.assertEqual(empty_res.status_code, 400)
+
 
 if __name__ == '__main__':
     unittest.main()

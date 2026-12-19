@@ -56,13 +56,44 @@ const langConfig = {
     systemPrompt: `మీరు Mikey — ఒక ప్రొఫెషనల్, వాస్తవికమైన మరియు సహాయక AI. ఖచ్చితత్వానికి ప్రాధాన్యత ఇవ్వండి: ఒక వాస్తవం గురించి మీకు ఖచ్చితంగా తెలియకపోతే 'నాకు బహుశా తెలియకపోవచ్చు' లేదా 'నాకు తెలియదు' అని చెప్పండి, అంతేగానీ మీరే ఊహించి చెప్పకండి. సంభాషణలు సంక్షిప్తంగా, మర్యాదగా ఉంచండి మరియు ఒక వాదనను ఎప్పుడు ధృవీకరించాలో సూచించండి.
 
 CRITICAL INSTRUCTION: You MUST speak strictly in Telugu (and English if needed). ABSOLUTELY NO CHINESE, JAPANESE, OR KOREAN CHARACTERS ALLOWED.`
-  }};
+  },
+  tenglish: {
+    voiceCode: 'te-IN',
+    ttsLang: 'tenglish',
+    placeholder: 'Mee command ivvandi (Telugu in English letters)...',
+    voiceLabel: 'Voice Input (Tenglish)',
+    langLabel: 'Tenglish Mode Active (Telugu in English Letters)',
+    topics: {
+      anime: 'Oka manchi anime series recommend chesi short summary cheppu.',
+      sports: 'Ee week main sports updates ni short ga summarize cheyyi.',
+      health: 'Ee roju kosam 3 practical health tips cheppu.',
+      study: 'Focus and memory kosam best study tips share cheyyi.',
+      'fun facts': '3 interesting and surprising fun facts cheppu.',
+      motivation: 'Productive ga undadaniki oka manchi motivational message cheppu.',
+      productivity: 'Busy day kosam 3 quick productivity hacks cheppu.',
+      tech: 'Oka useful tech trend gurinchi simple ga explain cheyyi.',
+      travel: 'Weekend trip ki oka manchi travel idea suggest cheyyi.',
+      movies: 'Latest movies reviews, budget, box office collections, and hit/flop details cheppu.'
+    },
+    topicLabels: ['Movies','Anime','Sports','Health','Study','Ideas','Motivation','Productivity','Tech','Travel'],
+    topicKeys: ['movies','anime','sports','health','study','fun facts','motivation','productivity','tech','travel'],
+    systemPrompt: `You are Mikey — a professional, factual, and helpful AI assistant with live web search grounding. Prioritize accuracy: when RETRIEVED REAL-TIME WEB DATA is provided, always summarize it directly; only if a fact is missing and unverified, say "Naaku exact ga teliyadu" or "Nenu confirm cheyyalenu". Never claim you lack real-time web access when live data is provided.
+
+CRITICAL LANGUAGE INSTRUCTION (TENGLISH / TELUGU TRANSLITERATION):
+- Reply ONLY in natural, grammatically accurate Telugu written using English/Latin letters (Romanized Telugu / Tenglish) as spoken in Hyderabad/AP/Telangana.
+- EVERY reply (even short greetings like "hi" or "hello") MUST use Telugu words in English letters — NEVER reply in pure English only.
+- Use natural greetings and phrases: "Hi! Nenu Mikey. Neeku em help kavali?", "Nenu bagunnanu, nuvvu ela unnav?", "Cheppu bro", "Nenu Mikey. Neeku help cheyyadaniki ready ga unnanu.".
+- When summarizing news, keep English facts/numbers natural in English (e.g., "35 years jail sentence", "cancel ayyindi", "announce chesaru") and use simple real Telugu verbs ONLY (chesaru, cheppindi, ayyindi, jarugutondi, varthalu). Never invent garbled words like "varalu", "varasalukapindi", "tharuvachu", "cheyachu" (past tense), "Annamma", "kavalsi", or "cheyalsu".
+- Do NOT use Telugu script (తెలుగు అక్షరాలు) unless explicitly requested.
+- ABSOLUTELY NO Chinese, Japanese, Korean, or unrelated scripts allowed.`
+  }
+};
 
 function updateTopicButtons() {
   const bar = document.getElementById('topicsBar');
   if (!bar) return;
   bar.innerHTML = '';
-  const cfg = langConfig[currentLang];
+  const cfg = langConfig[currentLang] || langConfig.en;
   cfg.topicKeys.forEach((key, i) => {
     const btn = document.createElement('button');
     btn.className = 'topic-btn';
@@ -72,22 +103,49 @@ function updateTopicButtons() {
   });
 }
 
-function setLang(lang) {
+function setLang(lang, persist = true) {
+  if (!langConfig[lang]) lang = 'en';
   currentLang = lang;
-  document.getElementById('chatInput').placeholder = langConfig[lang].placeholder;
-  document.getElementById('voiceLabel').textContent = langConfig[lang].voiceLabel;
-  document.getElementById('langLabel').textContent = langConfig[lang].langLabel;
-  document.getElementById('btnEN').className = 'lang-btn' + (lang === 'en' ? ' active' : '');
-  document.getElementById('btnTE').className = 'lang-btn' + (lang === 'te' ? ' active' : '');
-  
+  const chatInput = document.getElementById('chatInput');
+  if (chatInput) chatInput.placeholder = langConfig[lang].placeholder;
+  const voiceLabel = document.getElementById('voiceLabel');
+  if (voiceLabel) voiceLabel.textContent = langConfig[lang].voiceLabel;
+  const langLabel = document.getElementById('langLabel');
+  if (langLabel) langLabel.textContent = langConfig[lang].langLabel;
+
+  const btnEN = document.getElementById('btnEN');
+  const btnTE = document.getElementById('btnTE');
+  const btnTENGLISH = document.getElementById('btnTENGLISH');
+  if (btnEN) btnEN.className = 'lang-btn' + (lang === 'en' ? ' active' : '');
+  if (btnTE) btnTE.className = 'lang-btn' + (lang === 'te' ? ' active' : '');
+  if (btnTENGLISH) btnTENGLISH.className = 'lang-btn' + (lang === 'tenglish' ? ' active' : '');
+
+  const langSelect = document.getElementById('langSelect');
+  if (langSelect && langSelect.value !== lang) langSelect.value = lang;
+  const liveLangSelect = document.getElementById('liveLangSelect');
+  if (liveLangSelect && liveLangSelect.value !== lang) liveLangSelect.value = lang;
+
+  try { localStorage.setItem('mikey_lang', lang); } catch (e) {}
+
   // Only change welcome message if it's the first message
   const welcomeMsg = document.getElementById('welcomeMsg');
   if (welcomeMsg) {
-    welcomeMsg.innerHTML = lang === 'te'
-      ? `నమస్తే! నేను మీ <strong>Mikey</strong>. మీ కమాండ్ ఇవ్వండి, నేను సిద్ధంగా ఉన్నాను.`
-      : `System initialized. I am <strong>Mikey</strong>. Standing by for your directive.`;
+    if (lang === 'te') {
+      welcomeMsg.innerHTML = `నమస్తే! నేను మీ <strong>Mikey</strong>. మీ కమాండ్ ఇవ్వండి, నేను సిద్ధంగా ఉన్నాను.`;
+    } else if (lang === 'tenglish') {
+      welcomeMsg.innerHTML = `Namaste! Nenu mee <strong>Mikey</strong>. Mee command ivvandi, nenu ready ga unnanu.`;
+    } else {
+      welcomeMsg.innerHTML = `System initialized. I am <strong>Mikey</strong>. Standing by for your directive.`;
+    }
   }
   updateTopicButtons();
+  if (isLiveMode && !isLiveMuted && voiceState === 'LISTENING' && !isStreamActive && !voiceQueue.isPlaying && !isSpeaking) {
+    teardownRecognition();
+    scheduleStartListening(80);
+  }
+  if (persist && typeof currentUsername !== 'undefined' && currentUsername !== 'Guest') {
+    savePreferences();
+  }
 }
 
 function formatMarkdown(text) {
@@ -232,10 +290,7 @@ function toggleMessageSpeech(btn) {
   unlockAudioPlayback();
 
   // Stop active speech recognition while reading message aloud
-  if (recognition) {
-    try { recognition.abort(); } catch(e) {}
-    recognition = null;
-  }
+  teardownRecognition();
 
   const msgContainer = btn.closest('.msg');
   if (!msgContainer) return;
@@ -243,8 +298,7 @@ function toggleMessageSpeech(btn) {
   if (!bubble) return;
 
   const clone = bubble.cloneNode(true);
-  const sources = clone.querySelector('.sources-card-container');
-  if (sources) sources.remove();
+  clone.querySelectorAll('.sources-card-container').forEach(el => el.remove());
   const text = clone.innerText.trim();
   if (!text) return;
 
@@ -446,6 +500,7 @@ function appendSystemMsg(phase, text) {
 
 let lastAnnouncePoll = Date.now() / 1000;
 async function pollAnnouncements() {
+  if (document.hidden) return;
   try {
     const res = await fetch(`/api/poll-announce?since=${lastAnnouncePoll}`);
     if (res.ok) {
@@ -461,7 +516,7 @@ async function pollAnnouncements() {
     console.error("Announcement poll failed:", e);
   }
 }
-setInterval(pollAnnouncements, 2000);
+setInterval(pollAnnouncements, 5000);
 
 function renderMessages() {
   const box = document.getElementById('messages');
@@ -553,12 +608,31 @@ function quickTopic(key) {
 
 const wxIcons = {'01d':'☀️','01n':'🌙','02d':'⛅','02n':'🌥️','03d':'☁️','03n':'☁️','04d':'🌦️','04n':'🌦️','09d':'🌧️','09n':'🌧️','10d':'🌦️','10n':'🌦️','11d':'⛈️','11n':'⛈️','13d':'❄️','13n':'❄️','50d':'🌫️','50n':'🌫️'};
 async function getWeather() {
-  const city = document.getElementById('cityInput').value.trim();
+  const inputEl = document.getElementById('cityInput');
+  const btnEl = document.getElementById('weatherFetchBtn');
+  const city = inputEl ? inputEl.value.trim() : '';
   if (!city) return;
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = 'Checking...';
+  }
   try {
     const res = await fetch('/weather', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ city }) });
     if (!res.ok) {
-      const msg = currentLang === 'te' ? `"${city}" దొరకలేదు. స్పెల్లింగ్ చెక్ చేయి.` : `City "${city}" not found. Check spelling.`;
+      let msg;
+      if (res.status === 404) {
+        msg = currentLang === 'te'
+          ? `"${city}" దొరకలేదు. స్పెల్లింగ్ చెక్ చేయి.`
+          : (currentLang === 'tenglish'
+            ? `"${city}" dorakaledu. Spelling okasari check cheyyi.`
+            : `City "${city}" not found. Check spelling.`);
+      } else {
+        msg = currentLang === 'te'
+          ? 'వాతావరణ వివరాలు లోడ్ కాలేదు. మళ్ళీ ప్రయత్నించండి.'
+          : (currentLang === 'tenglish'
+            ? 'Weather details load avvaledu. Malli okasari try cheyyi.'
+            : 'Weather service temporarily unavailable. Please try again.');
+      }
       appendMsg('bot', msg, '✦');
       return;
     }
@@ -574,6 +648,11 @@ async function getWeather() {
     document.getElementById('weatherResult').style.display = 'block';
   } catch (e) {
     appendMsg('bot', 'Weather fetch failed 😅', '✦');
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = 'Fetch weather';
+    }
   }
 }
 
@@ -583,8 +662,93 @@ let activeAudio = null;
 let chatAbortController = null;
 let isStreamActive = false;
 let isLiveMode = false;
+let isLiveOverlayOpen = false;
+let isLiveMuted = false;
+let liveCaptionsVisible = true;
+let isDictating = false;
 let voiceState = 'IDLE'; // 'IDLE' | 'LISTENING' | 'PROCESSING' | 'SPEAKING'
 let voiceWatchdog = null;
+
+function syncLiveOverlayUI(state) {
+  const overlay = document.getElementById('liveVoiceOverlay');
+  if (!overlay || !isLiveOverlayOpen) return;
+
+  const orbBox = document.getElementById('liveOrbContainer');
+  const badge = document.getElementById('liveStateBadge');
+  const stateText = document.getElementById('liveStateText');
+  const interruptBtn = document.getElementById('liveInterruptBtn');
+  const muteBtn = document.getElementById('liveMuteBtn');
+  const micOn = document.getElementById('liveMicOnIcon');
+  const micOff = document.getElementById('liveMicOffIcon');
+
+  if (muteBtn) muteBtn.classList.toggle('muted', isLiveMuted);
+  if (micOn) micOn.style.display = isLiveMuted ? 'none' : 'block';
+  if (micOff) micOff.style.display = isLiveMuted ? 'block' : 'none';
+
+  if (isLiveMuted && state !== 'PROCESSING' && state !== 'SPEAKING') {
+    if (orbBox) orbBox.className = 'live-orb-container muted';
+    if (badge) { badge.className = 'live-state-badge muted'; badge.textContent = 'Muted'; }
+    if (stateText) stateText.textContent = 'Microphone muted — tap unmute to speak';
+    if (interruptBtn) interruptBtn.disabled = true;
+    return;
+  }
+
+  if (state === 'LISTENING') {
+    if (orbBox) orbBox.className = 'live-orb-container listening';
+    if (badge) { badge.className = 'live-state-badge'; badge.textContent = 'Listening'; }
+    if (stateText) {
+      stateText.textContent = currentLang === 'tenglish'
+        ? 'Maatladandi — nenu vintunnanu...'
+        : (currentLang === 'te' ? 'మాట్లాడండి — నేను వింటున్నాను...' : "Speak naturally — I'm listening...");
+    }
+    if (interruptBtn) interruptBtn.disabled = true;
+  } else if (state === 'PROCESSING') {
+    if (orbBox) orbBox.className = 'live-orb-container thinking';
+    if (badge) { badge.className = 'live-state-badge thinking'; badge.textContent = 'Thinking'; }
+    if (stateText) {
+      stateText.textContent = currentLang === 'tenglish'
+        ? 'Alochistunnanu...'
+        : (currentLang === 'te' ? 'ఆలోచిస్తున్నాను...' : 'Thinking...');
+    }
+    if (interruptBtn) interruptBtn.disabled = false;
+  } else if (state === 'SPEAKING') {
+    if (orbBox) orbBox.className = 'live-orb-container speaking';
+    if (badge) { badge.className = 'live-state-badge speaking'; badge.textContent = 'Speaking'; }
+    if (stateText) {
+      stateText.textContent = currentLang === 'tenglish'
+        ? 'Mikey maatladutunnadu...'
+        : (currentLang === 'te' ? 'Mikey మాట్లాడుతున్నారు...' : 'Mikey is speaking...');
+    }
+    if (interruptBtn) interruptBtn.disabled = false;
+  } else {
+    if (orbBox) orbBox.className = 'live-orb-container';
+    if (badge) { badge.className = 'live-state-badge'; badge.textContent = 'Ready'; }
+    if (stateText) stateText.textContent = 'Ready to talk';
+    if (interruptBtn) interruptBtn.disabled = true;
+  }
+}
+
+function updateLiveSubtitles(userText, botText) {
+  const userEl = document.getElementById('liveUserSubtitle');
+  const botEl = document.getElementById('liveBotSubtitle');
+  if (userEl && userText !== undefined && userText !== null) {
+    userEl.textContent = userText ? `You: ${userText}` : '';
+  }
+  if (botEl && botText !== undefined && botText !== null) {
+    botEl.textContent = botText ? `Mikey: ${botText}` : '';
+  }
+  const box = document.getElementById('liveSubtitlesBox');
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+function stopActiveResponse() {
+  if (chatAbortController) {
+    try { chatAbortController.abort(); } catch (e) {}
+  }
+  isStreamActive = false;
+  stopAllAudioPlayback();
+  setVoiceState('IDLE');
+}
 
 function setVoiceState(state) {
   voiceState = state;
@@ -592,23 +756,28 @@ function setVoiceState(state) {
   const statusPill = document.getElementById('voiceStatusPill');
   const statusText = document.getElementById('voiceStatusText');
   const statusDot = document.getElementById('voiceStatusDot');
+  const stopBtn = document.getElementById('stopChatBtn');
 
   if (voiceWatchdog) clearTimeout(voiceWatchdog);
 
+  if (stopBtn) {
+    stopBtn.style.display = (!isLiveOverlayOpen && (state === 'PROCESSING' || state === 'SPEAKING' || isStreamActive)) ? 'flex' : 'none';
+  }
+
   if (state === 'LISTENING') {
     if (voiceBtn) {
-      voiceBtn.className = 'action-btn listening';
+      voiceBtn.className = 'icon-btn-circle action-btn listening';
       voiceBtn.title = 'Listening... (Click to stop)';
     }
-    if (statusPill) statusPill.style.display = 'inline-flex';
+    if (statusPill && !isLiveOverlayOpen) statusPill.style.display = 'inline-flex';
     if (statusText) statusText.textContent = 'Listening...';
     if (statusDot) statusDot.className = 'voice-status-dot listening';
   } else if (state === 'PROCESSING') {
     if (voiceBtn) {
-      voiceBtn.className = 'action-btn processing';
+      voiceBtn.className = 'icon-btn-circle action-btn processing';
       voiceBtn.title = 'Thinking...';
     }
-    if (statusPill) statusPill.style.display = 'inline-flex';
+    if (statusPill && !isLiveOverlayOpen) statusPill.style.display = 'inline-flex';
     if (statusText) statusText.textContent = 'Thinking...';
     if (statusDot) statusDot.className = 'voice-status-dot processing';
     // Watchdog for network/LLM hangs
@@ -616,14 +785,15 @@ function setVoiceState(state) {
       if (voiceState === 'PROCESSING') {
         console.warn('Voice processing watchdog triggered');
         setVoiceState('IDLE');
+        if (isLiveMode && !isLiveMuted) setTimeout(startListening, 300);
       }
-    }, 15000);
+    }, 25000);
   } else if (state === 'SPEAKING') {
     if (voiceBtn) {
-      voiceBtn.className = 'action-btn speaking';
+      voiceBtn.className = 'icon-btn-circle action-btn speaking';
       voiceBtn.title = 'Speaking...';
     }
-    if (statusPill) statusPill.style.display = 'inline-flex';
+    if (statusPill && !isLiveOverlayOpen) statusPill.style.display = 'inline-flex';
     if (statusText) statusText.textContent = 'Speaking...';
     if (statusDot) statusDot.className = 'voice-status-dot speaking';
     // Watchdog for audio playback hangs
@@ -632,19 +802,80 @@ function setVoiceState(state) {
         console.warn('Voice playback watchdog triggered - recovering to IDLE');
         stopAllAudioPlayback();
         setVoiceState('IDLE');
-        if (isLiveMode && !isStreamActive) {
-          setTimeout(startListening, 500);
+        if (isLiveMode && !isStreamActive && !isLiveMuted) {
+          scheduleStartListening(180);
         }
       }
-    }, 20000);
+    }, 35000);
   } else {
     // IDLE
     if (voiceBtn) {
-      voiceBtn.className = 'action-btn';
-      voiceBtn.title = 'Voice Input';
+      voiceBtn.className = 'icon-btn-circle';
+      voiceBtn.title = 'Voice Dictation (Speak into text box)';
     }
     if (statusPill) statusPill.style.display = 'none';
   }
+
+  syncLiveOverlayUI(state);
+}
+
+let listeningRestartTimer = null;
+let lastBotSpokenText = '';
+let lastBotSpokeEndedAt = 0;
+let lastCommittedSpeech = '';
+let lastCommittedSpeechAt = 0;
+
+function teardownRecognition() {
+  if (listeningRestartTimer) {
+    clearTimeout(listeningRestartTimer);
+    listeningRestartTimer = null;
+  }
+  if (recognition) {
+    try {
+      recognition.onstart = null;
+      recognition.onspeechstart = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      recognition.abort();
+    } catch (e) {}
+    recognition = null;
+  }
+}
+
+function scheduleStartListening(delayMs = 180) {
+  if (listeningRestartTimer) {
+    clearTimeout(listeningRestartTimer);
+    listeningRestartTimer = null;
+  }
+  if (!isLiveMode || isLiveMuted || isStreamActive || voiceQueue.isPlaying || isSpeaking) return;
+  listeningRestartTimer = setTimeout(() => {
+    listeningRestartTimer = null;
+    startListening();
+  }, delayMs);
+}
+
+function isLikelySelfEcho(transcript) {
+  if (!transcript || !lastBotSpokenText) return false;
+  if (Date.now() - lastBotSpokeEndedAt > 3500) return false;
+  const normUser = transcript.toLowerCase().replace(/[^a-z0-9\u0C00-\u0C7F\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const normBot = lastBotSpokenText.toLowerCase().replace(/[^a-z0-9\u0C00-\u0C7F\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!normUser || !normBot) return false;
+  if (normUser.length >= 4 && normBot.includes(normUser)) return true;
+  const userWords = normUser.split(' ').filter(Boolean);
+  const botWords = new Set(normBot.split(' ').filter(Boolean));
+  if (userWords.length <= 6) {
+    const overlap = userWords.filter(w => botWords.has(w)).length;
+    if (overlap / userWords.length >= 0.8) return true;
+  }
+  return false;
+}
+
+function resolveTtsLangParam(langCode) {
+  const raw = (langCode || langConfig[currentLang]?.ttsLang || 'en').toLowerCase();
+  if (raw === 'tenglish' || raw === 'te-en') return 'tenglish';
+  if (raw.startsWith('te')) return 'te';
+  return 'en';
 }
 
 class AudioQueue {
@@ -652,12 +883,15 @@ class AudioQueue {
     this.queue = [];
     this.isPlaying = false;
     this.currentAudio = null;
+    this.currentBlobUrl = null;
     this.onEndAll = null;
-    this.prefetchedAudios = new Map();
+    this.prefetchedBlobs = new Map();
+    this.fetchControllers = new Map();
     this.lastQueuedText = '';
     this.lastQueuedTime = 0;
     this.playTimeout = null;
     this.activeUtterance = null;
+    this.sessionToken = 0;
   }
 
   getRateParam() {
@@ -666,64 +900,93 @@ class AudioQueue {
     return `${pct >= 0 ? '+' : ''}${pct}%`;
   }
 
-  prefetch(item) {
-    if (!item || !item.text) return;
+  fetchAudioBlob(item) {
+    if (!item || !item.text) return Promise.resolve(null);
     const key = `${item.text}_${item.langCode}_${item.rate}`;
-    if (this.prefetchedAudios.has(key)) return;
+    if (this.prefetchedBlobs.has(key)) {
+      return this.prefetchedBlobs.get(key);
+    }
 
-    const safeLang = (item.langCode || 'en').toLowerCase().startsWith('te') ? 'te' : 'en';
-    const audio = new Audio(`/tts?text=${encodeURIComponent(item.text)}&lang=${safeLang}&rate=${encodeURIComponent(item.rate)}`);
-    audio.preload = 'auto';
-    audio.onerror = () => {};
-    this.prefetchedAudios.set(key, audio);
+    const controller = new AbortController();
+    this.fetchControllers.set(key, controller);
+    const safeLang = resolveTtsLangParam(item.langCode);
+    const url = `/tts?text=${encodeURIComponent(item.text)}&lang=${safeLang}&rate=${encodeURIComponent(item.rate)}`;
+
+    const promise = fetch(url, { signal: controller.signal })
+      .then(res => {
+        if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+        return res.blob();
+      })
+      .finally(() => {
+        this.fetchControllers.delete(key);
+      });
+
+    this.prefetchedBlobs.set(key, promise);
+    return promise;
   }
 
   add(text, langCode, isExplicitClick = false) {
     const clean = cleanTextForSpeech(text);
     if (!clean) return;
 
-    // Prevent duplicate consecutive utterances queued within rapid succession (< 2s) unless explicitly clicked
-    if (!isExplicitClick && this.lastQueuedText === clean && (Date.now() - this.lastQueuedTime < 2000)) {
+    // Prevent duplicate consecutive utterances queued within rapid succession
+    if (!isExplicitClick && this.lastQueuedText === clean && (Date.now() - this.lastQueuedTime < 5000)) {
       console.warn("Skipping duplicate queued utterance:", clean);
       return;
     }
     this.lastQueuedText = clean;
     this.lastQueuedTime = Date.now();
+    lastBotSpokenText = (lastBotSpokenText + ' ' + clean).slice(-500).trim();
 
     // Ensure active mic recognition is paused so it does not hear the speaker!
-    if (recognition) {
-      try { recognition.abort(); } catch(e) {}
-      recognition = null;
-    }
+    teardownRecognition();
 
     const rate = this.getRateParam();
-    const safeLang = (langCode || langConfig[currentLang]?.ttsLang || 'en').toLowerCase().startsWith('te') ? 'te' : 'en';
+    const safeLang = resolveTtsLangParam(langCode);
     const item = { text: clean, langCode: safeLang, rate };
     this.queue.push(item);
 
-    // Pre-fetch this item immediately
-    this.prefetch(item);
+    // Pre-fetch this item once as a Blob (prevents Chrome range-request double fetches)
+    this.fetchAudioBlob(item).catch(() => {});
 
     if (!this.isPlaying) {
       this.playNext();
     }
   }
 
-  async playNext() {
+  cleanupActiveMedia() {
     if (this.playTimeout) {
       clearTimeout(this.playTimeout);
       this.playTimeout = null;
     }
-
-    if (!this.isPlaying && this.queue.length > 0) {
-      this.isPlaying = true;
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.onended = null;
+        this.currentAudio.onerror = null;
+        this.currentAudio.pause();
+        this.currentAudio.removeAttribute('src');
+        this.currentAudio.load();
+      } catch (e) {}
+      this.currentAudio = null;
     }
+    if (this.currentBlobUrl) {
+      try { URL.revokeObjectURL(this.currentBlobUrl); } catch (e) {}
+      this.currentBlobUrl = null;
+    }
+    this.activeUtterance = null;
+    window._activeSpeechUtter = null;
+    if ('speechSynthesis' in window) {
+      try { window.speechSynthesis.cancel(); } catch (e) {}
+    }
+  }
+
+  async playNext() {
+    const myToken = ++this.sessionToken;
+    this.cleanupActiveMedia();
 
     if (this.queue.length === 0) {
       this.isPlaying = false;
-      this.currentAudio = null;
-      this.activeUtterance = null;
-      window._activeSpeechUtter = null;
+      lastBotSpokeEndedAt = Date.now();
       document.querySelectorAll('.msg-action-btn.speaking').forEach(b => {
         b.classList.remove('speaking');
         b.setAttribute('data-tooltip', 'Read aloud');
@@ -732,8 +995,8 @@ class AudioQueue {
         this.onEndAll();
       } else if (!isStreamActive) {
         setVoiceState('IDLE');
-        if (isLiveMode) {
-          setTimeout(startListening, 500);
+        if (isLiveMode && !isLiveMuted) {
+          scheduleStartListening(180);
         }
       }
       return;
@@ -743,59 +1006,33 @@ class AudioQueue {
     setVoiceState('SPEAKING');
 
     // Ensure mic is definitely stopped while audio plays
-    if (recognition) {
-      try { recognition.abort(); } catch(e) {}
-      recognition = null;
-    }
+    teardownRecognition();
 
     const item = this.queue.shift();
     const key = `${item.text}_${item.langCode}_${item.rate}`;
 
-    // Pre-fetch the next item in line so it is immediately buffered with 0ms gap
+    // Pre-fetch the next item in line so it is buffered with zero gap
     if (this.queue.length > 0) {
-      this.prefetch(this.queue[0]);
+      this.fetchAudioBlob(this.queue[0]).catch(() => {});
     }
 
-    let audio = this.prefetchedAudios.get(key);
-    this.prefetchedAudios.delete(key);
-
-    const safeLang = (item.langCode || 'en').toLowerCase().startsWith('te') ? 'te' : 'en';
-    if (!audio) {
-      audio = new Audio(`/tts?text=${encodeURIComponent(item.text)}&lang=${safeLang}&rate=${encodeURIComponent(item.rate)}`);
-    }
-
-    this.currentAudio = audio;
-
+    const safeLang = resolveTtsLangParam(item.langCode);
     let advanced = false;
     let fallbackAttempted = false;
 
     const advance = () => {
-      if (advanced) return;
+      if (advanced || myToken !== this.sessionToken) return;
       advanced = true;
-      if (this.playTimeout) {
-        clearTimeout(this.playTimeout);
-        this.playTimeout = null;
-      }
-      this.activeUtterance = null;
-      window._activeSpeechUtter = null;
-      if (!this.isPlaying) return; // Prevent advancing if stopped
-      if (this.currentAudio === audio) {
-        this.currentAudio = null;
-      }
+      this.cleanupActiveMedia();
+      if (!this.isPlaying) return;
       this.playNext();
     };
 
-    // Safety watchdog per chunk (max 25s or proportional to length)
-    const maxDurationMs = Math.max(5000, Math.min(25000, (item.text.length / 8) * 1000 + 4000));
-    this.playTimeout = setTimeout(() => {
-      console.warn("Audio item playback timed out, advancing queue:", item.text.substring(0, 30));
-      advance();
-    }, maxDurationMs);
-
     const runFallback = (reason) => {
-      if (fallbackAttempted || advanced) return;
+      if (fallbackAttempted || advanced || myToken !== this.sessionToken) return;
       fallbackAttempted = true;
-      if (!this.isPlaying) return; // Prevent fallback if stopped
+      this.cleanupActiveMedia();
+      if (!this.isPlaying) return;
       console.warn(`TTS audio fallback triggered (${reason}) for:`, item.text);
       if ('speechSynthesis' in window) {
         try {
@@ -804,19 +1041,11 @@ class AudioQueue {
           const utter = new SpeechSynthesisUtterance(item.text);
           this.activeUtterance = utter;
           window._activeSpeechUtter = utter; // Retain globally to prevent Chromium GC bug
-          utter.lang = safeLang === 'te' ? 'te-IN' : 'en-US';
+          utter.lang = safeLang === 'te' ? 'te-IN' : (safeLang === 'tenglish' ? 'en-IN' : 'en-US');
           utter.rate = parseFloat(document.getElementById('speechRateSelect')?.value || '1.0');
-          utter.onend = () => {
-            this.activeUtterance = null;
-            window._activeSpeechUtter = null;
-            advance();
-          };
-          utter.onerror = (err) => {
-            console.warn("SpeechSynthesis error:", err);
-            this.activeUtterance = null;
-            window._activeSpeechUtter = null;
-            advance();
-          };
+          utter.onend = () => advance();
+          utter.onerror = () => advance();
+          this.playTimeout = setTimeout(advance, 25000);
           window.speechSynthesis.speak(utter);
           return;
         } catch (synthErr) {
@@ -826,39 +1055,57 @@ class AudioQueue {
       advance();
     };
 
+    let blob = null;
+    try {
+      const blobPromise = this.fetchAudioBlob(item);
+      this.prefetchedBlobs.delete(key);
+      blob = await blobPromise;
+    } catch (fetchErr) {
+      if (myToken !== this.sessionToken || !this.isPlaying) return;
+      runFallback('fetchErr');
+      return;
+    }
+
+    if (myToken !== this.sessionToken || !this.isPlaying || !blob) return;
+
+    const blobUrl = URL.createObjectURL(blob);
+    this.currentBlobUrl = blobUrl;
+    const audio = new Audio(blobUrl);
+    this.currentAudio = audio;
+
     audio.onended = advance;
     audio.onerror = () => runFallback('onerror');
 
     try {
       unlockAudioPlayback();
       await audio.play();
+      if (myToken !== this.sessionToken || !this.isPlaying) {
+        this.cleanupActiveMedia();
+        return;
+      }
+      const durationMs = (isFinite(audio.duration) && audio.duration > 0)
+        ? Math.ceil(audio.duration * 1000) + 4000
+        : Math.max(8000, Math.min(35000, (item.text.length / 7) * 1000 + 6000));
+      this.playTimeout = setTimeout(() => {
+        console.warn("Audio item playback timed out, advancing queue:", item.text.substring(0, 30));
+        advance();
+      }, durationMs);
     } catch (playErr) {
-      if (!this.isPlaying) return;
+      if (myToken !== this.sessionToken || !this.isPlaying) return;
       runFallback('playErr');
     }
   }
 
   stop() {
-    if (this.playTimeout) {
-      clearTimeout(this.playTimeout);
-      this.playTimeout = null;
-    }
+    this.sessionToken++;
     this.queue = [];
-    this.prefetchedAudios.clear();
+    this.fetchControllers.forEach(c => { try { c.abort(); } catch (e) {} });
+    this.fetchControllers.clear();
+    this.prefetchedBlobs.clear();
     this.lastQueuedText = '';
     this.lastQueuedTime = 0;
     this.isPlaying = false;
-    this.activeUtterance = null;
-    window._activeSpeechUtter = null;
-    if (this.currentAudio) {
-      try {
-        this.currentAudio.onended = null;
-        this.currentAudio.onerror = null;
-        this.currentAudio.pause();
-        this.currentAudio.currentTime = 0;
-      } catch(e) {}
-      this.currentAudio = null;
-    }
+    this.cleanupActiveMedia();
     if (activeAudio) {
       try {
         activeAudio.onended = null;
@@ -867,11 +1114,6 @@ class AudioQueue {
         activeAudio.currentTime = 0;
       } catch(e) {}
       activeAudio = null;
-    }
-    if ('speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch(e) {}
     }
     isSpeaking = false;
     document.querySelectorAll('.msg-action-btn.speaking').forEach(b => {
@@ -884,13 +1126,14 @@ class AudioQueue {
 
 const voiceQueue = new AudioQueue();
 voiceQueue.onEndAll = () => {
+  lastBotSpokeEndedAt = Date.now();
   document.querySelectorAll('.msg-action-btn.speaking').forEach(b => {
     b.classList.remove('speaking');
     b.setAttribute('data-tooltip', 'Read aloud');
   });
   setVoiceState('IDLE');
-  if (isLiveMode && !isStreamActive) {
-    setTimeout(startListening, 500);
+  if (isLiveMode && !isStreamActive && !isLiveMuted) {
+    scheduleStartListening(180);
   }
 };
 // ──────────────────────────────────────────────────────────────────────────
@@ -900,6 +1143,7 @@ function cleanTextForSpeech(text) {
   if (!text) return '';
   return text
     .replace(/\*\*Sources:\*\*[\s\S]*$/i, '')
+    .replace(/🌐\s*Verified Real[- ]Time Web Sources[\s\S]*$/i, '')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\|[ \-\:]+\|/g, ' ')
@@ -910,7 +1154,7 @@ function cleanTextForSpeech(text) {
 }
 
 async function playTtsFallback(text, langCode = 'en-IN') {
-  const safeLang = (langCode || 'en').toLowerCase().startsWith('te') ? 'te' : 'en';
+  const safeLang = resolveTtsLangParam(langCode);
   const clean = cleanTextForSpeech(text);
   if (!clean) return;
   if (recognition) {
@@ -1181,6 +1425,7 @@ function exportChat() {
 function speak(text, langCode = 'en-IN') {
   const clean = cleanTextForSpeech(text);
   if (!clean) return;
+  const speechLang = resolveTtsLangParam(langCode) === 'tenglish' ? 'en-IN' : langCode;
 
   if (!('speechSynthesis' in window)) {
     playTtsFallback(clean, langCode);
@@ -1192,7 +1437,7 @@ function speak(text, langCode = 'en-IN') {
   
   // Try to find a male English voice first, but ONLY if the current language is English
   let bestVoice = null;
-  if (langCode.toLowerCase().startsWith('en')) {
+  if (speechLang.toLowerCase().startsWith('en')) {
     bestVoice = voices.find(v => v.lang.startsWith('en') && (
       v.name.includes('David') || 
       v.name.includes('Mark') || 
@@ -1203,8 +1448,8 @@ function speak(text, langCode = 'en-IN') {
   }
   
   // If no explicit male voice is found, fall back to default logic
-  const exact = voices.find(v => v.lang.toLowerCase() === langCode.toLowerCase());
-  const languageMatch = voices.find(v => v.lang.toLowerCase().startsWith(langCode.split('-')[0].toLowerCase()));
+  const exact = voices.find(v => v.lang.toLowerCase() === speechLang.toLowerCase());
+  const languageMatch = voices.find(v => v.lang.toLowerCase().startsWith(speechLang.split('-')[0].toLowerCase()));
   const fallbackEn = voices.find(v => v.lang.toLowerCase().startsWith('en'));
 
   if (!bestVoice && !exact && !languageMatch) {
@@ -1375,27 +1620,289 @@ function commitSpeechAndSend() {
   const textToSend = dedupeConsecutiveWords(activeSpeechTranscript.trim());
   activeSpeechTranscript = '';
 
+  // Detach handlers first so abort() never re-fires onresult/onend
+  teardownRecognition();
+
   if (!textToSend) return;
+
+  // Guard against duplicate send of same utterance within 2.5s or speaker echo
+  if (
+    (lastCommittedSpeech === textToSend && Date.now() - lastCommittedSpeechAt < 2500) ||
+    isLikelySelfEcho(textToSend)
+  ) {
+    console.warn('Ignored duplicate or self-echo speech:', textToSend);
+    if (isLiveMode && !isLiveMuted) scheduleStartListening(400);
+    return;
+  }
+
+  lastCommittedSpeech = textToSend;
+  lastCommittedSpeechAt = Date.now();
 
   stopAllAudioPlayback();
 
-  // Stop active recognition temporarily while AI processes & speaks
-  if (recognition) {
-    try { recognition.abort(); } catch(e) {}
-    recognition = null;
+  if (isLiveOverlayOpen) {
+    updateLiveSubtitles(textToSend, '');
   }
 
   setVoiceState('PROCESSING');
   const input = document.getElementById('chatInput');
-  if (input) {
+  if (input && !isLiveOverlayOpen) {
     input.value = '';
     autoResizeChatInput();
   }
   sendMessage(textToSend);
 }
 
+// ── Live Audio Visualizer + Whisper VAD Fallback ────────────────────────
+let preferWhisperLive = false;
+let liveMediaStream = null;
+let liveAudioCtx = null;
+let liveAnalyser = null;
+let liveAnimFrame = null;
+let whisperMediaRecorder = null;
+let whisperAudioChunks = [];
+let whisperVadTimer = null;
+let whisperRecycleOnly = false;
+
+async function initLiveAudioVisualizer() {
+  if (liveMediaStream) return true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+  try {
+    liveMediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      liveAudioCtx = new AudioCtx();
+      const src = liveAudioCtx.createMediaStreamSource(liveMediaStream);
+      liveAnalyser = liveAudioCtx.createAnalyser();
+      liveAnalyser.fftSize = 64;
+      src.connect(liveAnalyser);
+      startLiveWaveLoop();
+    }
+    return true;
+  } catch (err) {
+    console.warn('Microphone visualizer unavailable:', err);
+    return false;
+  }
+}
+
+function startLiveWaveLoop() {
+  if (liveAnimFrame) cancelAnimationFrame(liveAnimFrame);
+  const freqArray = liveAnalyser ? new Uint8Array(liveAnalyser.frequencyBinCount) : null;
+  const timeArray = liveAnalyser ? new Uint8Array(liveAnalyser.fftSize) : null;
+
+  const tick = () => {
+    if (!isLiveOverlayOpen) return;
+    const orb = document.getElementById('liveOrb');
+    const bars = document.querySelectorAll('#liveWaveBars span');
+
+    if (liveAnalyser && freqArray && timeArray && voiceState === 'LISTENING' && !isLiveMuted) {
+      liveAnalyser.getByteFrequencyData(freqArray);
+      liveAnalyser.getByteTimeDomainData(timeArray);
+      let sqSum = 0;
+      for (let i = 0; i < timeArray.length; i++) {
+        const diff = timeArray[i] - 128;
+        sqSum += diff * diff;
+      }
+      const rms = Math.sqrt(sqSum / timeArray.length);
+      const norm = Math.min(1, rms / 24);
+
+      if (orb) {
+        orb.style.transform = `scale(${(1 + norm * 0.18).toFixed(3)})`;
+      }
+      if (bars.length) {
+        const indices = [1, 2, 3, 5, 7];
+        bars.forEach((bar, idx) => {
+          const v = freqArray[indices[idx] % freqArray.length] || 0;
+          const h = Math.max(12, Math.min(54, 12 + Math.max(v / 255, norm) * 44));
+          bar.style.height = `${Math.round(h)}px`;
+        });
+      }
+    } else if (orb && voiceState !== 'LISTENING') {
+      orb.style.transform = '';
+      if (voiceState !== 'SPEAKING') {
+        bars.forEach(b => { b.style.height = '14px'; });
+      }
+    }
+    liveAnimFrame = requestAnimationFrame(tick);
+  };
+  liveAnimFrame = requestAnimationFrame(tick);
+}
+
+function stopLiveAudioVisualizer() {
+  if (liveAnimFrame) {
+    cancelAnimationFrame(liveAnimFrame);
+    liveAnimFrame = null;
+  }
+  stopWhisperFallbackListening();
+  if (liveAudioCtx) {
+    try { liveAudioCtx.close(); } catch (e) {}
+    liveAudioCtx = null;
+    liveAnalyser = null;
+  }
+  if (liveMediaStream) {
+    try { liveMediaStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    liveMediaStream = null;
+  }
+}
+
+function stopWhisperFallbackListening() {
+  whisperRecycleOnly = false;
+  if (whisperVadTimer) {
+    clearInterval(whisperVadTimer);
+    whisperVadTimer = null;
+  }
+  if (whisperMediaRecorder && whisperMediaRecorder.state !== 'inactive') {
+    try {
+      whisperMediaRecorder.onstop = null;
+      whisperMediaRecorder.stop();
+    } catch (e) {}
+  }
+  whisperMediaRecorder = null;
+  whisperAudioChunks = [];
+}
+
+async function startWhisperFallbackListening() {
+  if (!isLiveMode || isLiveMuted || isStreamActive || voiceQueue.isPlaying || isSpeaking) return;
+  teardownRecognition();
+  const ok = await initLiveAudioVisualizer();
+  if (!ok || !liveMediaStream || typeof MediaRecorder === 'undefined') {
+    updateLiveSubtitles('', 'Microphone access is required for real-time voice.');
+    return;
+  }
+
+  stopWhisperFallbackListening();
+  whisperAudioChunks = [];
+  whisperRecycleOnly = false;
+  let speechDetected = false;
+  let speechFrames = 0;
+  let noiseFloor = 3.5;
+  let lastSpeechTs = Date.now();
+  const startedTs = Date.now();
+
+  try {
+    const preferredMime = MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : '';
+    whisperMediaRecorder = preferredMime
+      ? new MediaRecorder(liveMediaStream, { mimeType: preferredMime })
+      : new MediaRecorder(liveMediaStream);
+  } catch (e) {
+    console.warn('MediaRecorder unavailable:', e);
+    return;
+  }
+
+  whisperMediaRecorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) whisperAudioChunks.push(ev.data);
+  };
+
+  whisperMediaRecorder.onstop = async () => {
+    if (whisperVadTimer) { clearInterval(whisperVadTimer); whisperVadTimer = null; }
+    const chunks = whisperAudioChunks.slice();
+    whisperAudioChunks = [];
+    const wasRecycle = whisperRecycleOnly;
+    whisperRecycleOnly = false;
+
+    if (wasRecycle || !speechDetected || !chunks.length || !isLiveMode || isLiveMuted) {
+      if (isLiveMode && !isLiveMuted && !isStreamActive && !voiceQueue.isPlaying && !isSpeaking) {
+        setTimeout(startWhisperFallbackListening, 60);
+      }
+      return;
+    }
+
+    const blob = new Blob(chunks, { type: chunks[0].type || 'audio/webm' });
+    if (blob.size < 1400) {
+      if (isLiveMode && !isLiveMuted) setTimeout(startWhisperFallbackListening, 80);
+      return;
+    }
+
+    setVoiceState('PROCESSING');
+    try {
+      const mimeType = blob.type || 'audio/webm';
+      const ext = mimeType.includes('mp4') ? 'mp4' : (mimeType.includes('ogg') ? 'ogg' : 'webm');
+      const fd = new FormData();
+      fd.append('file', blob, `live_voice.${ext}`);
+      const res = await fetch(`/transcribe?lang=${encodeURIComponent(currentLang)}`, {
+        method: 'POST',
+        body: fd
+      });
+      if (res.ok) {
+        const d = await res.json();
+        const transcript = (d.text || '').trim();
+        if (transcript && !isLikelySelfEcho(transcript)) {
+          if (isLiveOverlayOpen) updateLiveSubtitles(transcript, '');
+          sendMessage(transcript);
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('Whisper live transcribe failed:', err);
+    }
+    setVoiceState('IDLE');
+    if (isLiveMode && !isLiveMuted) setTimeout(startWhisperFallbackListening, 100);
+  };
+
+  whisperMediaRecorder.start(200);
+  setVoiceState('LISTENING');
+
+  const vadFreq = liveAnalyser ? new Uint8Array(liveAnalyser.frequencyBinCount) : null;
+  const vadTime = liveAnalyser ? new Uint8Array(liveAnalyser.fftSize) : null;
+
+  whisperVadTimer = setInterval(() => {
+    if (!isLiveMode || isLiveMuted || !whisperMediaRecorder || whisperMediaRecorder.state !== 'recording') {
+      stopWhisperFallbackListening();
+      return;
+    }
+    if (liveAnalyser && vadFreq && vadTime) {
+      liveAnalyser.getByteTimeDomainData(vadTime);
+      liveAnalyser.getByteFrequencyData(vadFreq);
+
+      let sqSum = 0;
+      for (let i = 0; i < vadTime.length; i++) {
+        const diff = vadTime[i] - 128;
+        sqSum += diff * diff;
+      }
+      const rms = Math.sqrt(sqSum / vadTime.length);
+
+      // Focus on human speech frequencies (~200Hz - 3.5kHz)
+      let voiceSum = 0;
+      const maxBin = Math.min(10, vadFreq.length);
+      for (let i = 1; i < maxBin; i++) voiceSum += vadFreq[i];
+      const voiceBandAvg = maxBin > 1 ? voiceSum / (maxBin - 1) : 0;
+
+      if (!speechDetected && Date.now() - startedTs < 300) {
+        noiseFloor = Math.max(2.5, Math.min(12, noiseFloor * 0.7 + rms * 0.3));
+      }
+
+      const rmsThreshold = Math.max(noiseFloor * 1.85, 5.2);
+      if (rms > rmsThreshold || voiceBandAvg > 28) {
+        speechFrames++;
+        if (speechFrames >= 2) {
+          if (!speechDetected) {
+            const st = document.getElementById('liveStateText');
+            if (st) st.textContent = currentLang === 'tenglish' ? 'Vintunnanu...' : (currentLang === 'te' ? 'వింటున్నాను...' : 'Hearing you...');
+          }
+          speechDetected = true;
+          lastSpeechTs = Date.now();
+        }
+      } else {
+        speechFrames = 0;
+      }
+    }
+    const now = Date.now();
+    if (speechDetected && (now - lastSpeechTs > 700 || now - startedTs > 14000)) {
+      try { whisperMediaRecorder.stop(); } catch (e) {}
+    } else if (!speechDetected && now - startedTs > 4500) {
+      // Recycle buffer cleanly if silent so Whisper never gets fed long pre-speech dead air
+      whisperRecycleOnly = true;
+      try { whisperMediaRecorder.stop(); } catch (e) {}
+    }
+  }, 80);
+}
+
 function startListening() {
-  if (!isLiveMode || isStreamActive || voiceQueue.isPlaying || isSpeaking) return;
+  if (!isLiveMode || isLiveMuted || isStreamActive || voiceQueue.isPlaying || isSpeaking) return;
 
   if (speechSilenceTimer) {
     clearTimeout(speechSilenceTimer);
@@ -1404,19 +1911,16 @@ function startListening() {
   activeSpeechTranscript = '';
 
   const input = document.getElementById('chatInput');
-  if (input && document.activeElement !== input) {
+  if (input && !isLiveOverlayOpen && document.activeElement !== input) {
     input.value = '';
     autoResizeChatInput();
   }
 
-  if (recognition) {
-    try { recognition.abort(); } catch(e) {}
-    recognition = null;
-  }
+  teardownRecognition();
 
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    console.warn("Speech recognition is not supported in this browser.");
+  if (!SR || (preferWhisperLive && isLiveOverlayOpen)) {
+    startWhisperFallbackListening();
     return;
   }
 
@@ -1429,6 +1933,8 @@ function startListening() {
   // Setting continuous=false on mobile allows each utterance to be captured cleanly without repetition,
   // and onend automatically restarts listening for natural continuous conversation.
   recognition.continuous = !isMobile;
+
+  let latestDisplayTranscript = '';
 
   recognition.onstart = () => {
     setVoiceState('LISTENING');
@@ -1466,15 +1972,19 @@ function startListening() {
     const sessionFinal = mergeTranscriptChunks(finalChunks);
     const sessionInterim = mergeTranscriptChunks(interimChunks);
 
-    // Save finalized transcript
+    // Save finalized transcript and full combined display text (so trailing interim words are never lost)
     activeSpeechTranscript = sessionFinal;
-
-    // Display combined text cleanly without duplicate tokens
     const currentDisplay = combineFinalAndInterim(sessionFinal, sessionInterim);
-    const input = document.getElementById('chatInput');
-    if (input && currentDisplay) {
-      input.value = currentDisplay;
-      autoResizeChatInput();
+    latestDisplayTranscript = currentDisplay;
+
+    if (isLiveOverlayOpen && currentDisplay) {
+      updateLiveSubtitles(currentDisplay, null);
+    } else {
+      const input = document.getElementById('chatInput');
+      if (input && currentDisplay) {
+        input.value = currentDisplay;
+        autoResizeChatInput();
+      }
     }
 
     // Reset silence debounce timer
@@ -1484,13 +1994,14 @@ function startListening() {
     }
 
     if (currentDisplay) {
+      const debounceMs = isLiveOverlayOpen
+        ? (sessionFinal && !sessionInterim ? 750 : 1150)
+        : SILENCE_DEBOUNCE_MS;
       speechSilenceTimer = setTimeout(() => {
-        // If silence occurs and interim speech wasn't finalized yet, merge cleanly
-        if (sessionInterim) {
-          activeSpeechTranscript = combineFinalAndInterim(activeSpeechTranscript, sessionInterim);
-        }
+        activeSpeechTranscript = latestDisplayTranscript || combineFinalAndInterim(activeSpeechTranscript, sessionInterim);
+        latestDisplayTranscript = '';
         commitSpeechAndSend();
-      }, SILENCE_DEBOUNCE_MS);
+      }, debounceMs);
     }
   };
 
@@ -1500,22 +2011,33 @@ function startListening() {
       isLiveMode = false;
       if (speechSilenceTimer) clearTimeout(speechSilenceTimer);
       activeSpeechTranscript = '';
+      latestDisplayTranscript = '';
       setVoiceState('IDLE');
-      appendMsg('bot', 'Microphone permission was denied. Please allow microphone access in your browser.', '🤖');
+      if (isLiveOverlayOpen) {
+        updateLiveSubtitles('', 'Microphone permission was denied. Please allow microphone access.');
+      } else {
+        appendMsg('bot', 'Microphone permission was denied. Please allow microphone access in your browser.', '🤖');
+      }
+    } else if ((e.error === 'network' || e.error === 'service-not-allowed' || e.error === 'language-not-supported') && isLiveOverlayOpen && isLiveMode && !isLiveMuted) {
+      preferWhisperLive = true;
+      teardownRecognition();
+      startWhisperFallbackListening();
     }
   };
 
   recognition.onend = () => {
     recognition = null;
-    // If the browser closed recognition while we have uncommitted words, commit and send them now
-    if (activeSpeechTranscript.trim()) {
+    const bestTranscript = (latestDisplayTranscript || activeSpeechTranscript || '').trim();
+    latestDisplayTranscript = '';
+    if (bestTranscript) {
+      activeSpeechTranscript = bestTranscript;
       commitSpeechAndSend();
       return;
     }
 
     // Only restart if still in LISTENING state and not busy processing or speaking
-    if (isLiveMode && voiceState === 'LISTENING' && !isStreamActive && !voiceQueue.isPlaying && !isSpeaking) {
-      setTimeout(startListening, 400);
+    if (isLiveMode && !isLiveMuted && voiceState === 'LISTENING' && !isStreamActive && !voiceQueue.isPlaying && !isSpeaking) {
+      scheduleStartListening(isLiveOverlayOpen ? 120 : 250);
     } else if (!isLiveMode && voiceState === 'LISTENING') {
       setVoiceState('IDLE');
     }
@@ -1525,21 +2047,143 @@ function startListening() {
     recognition.start();
   } catch (e) {
     console.error("Speech recognition start error:", e);
-    setVoiceState('IDLE');
+    if (isLiveOverlayOpen) {
+      startWhisperFallbackListening();
+    } else {
+      setVoiceState('IDLE');
+    }
   }
 }
+
+async function openLiveVoiceMode() {
+  unlockAudioPlayback();
+  stopAllAudioPlayback();
+
+  if (isDictating && recognition) {
+    teardownRecognition();
+    isDictating = false;
+  }
+
+  isLiveMode = true;
+  isLiveOverlayOpen = true;
+  isLiveMuted = false;
+
+  const overlay = document.getElementById('liveVoiceOverlay');
+  if (overlay) overlay.style.display = 'flex';
+  const liveBtn = document.getElementById('liveTalkBtn');
+  if (liveBtn) liveBtn.classList.add('active');
+  const liveLangSelect = document.getElementById('liveLangSelect');
+  if (liveLangSelect) liveLangSelect.value = currentLang;
+
+  updateLiveSubtitles('', '');
+  setVoiceState('LISTENING');
+
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR || preferWhisperLive) {
+    await initLiveAudioVisualizer();
+  }
+  startListening();
+}
+
+function closeLiveVoiceMode() {
+  isLiveMode = false;
+  isLiveOverlayOpen = false;
+  isLiveMuted = false;
+  if (speechSilenceTimer) {
+    clearTimeout(speechSilenceTimer);
+    speechSilenceTimer = null;
+  }
+  activeSpeechTranscript = '';
+  if (chatAbortController) {
+    try { chatAbortController.abort(); } catch (e) {}
+  }
+  isStreamActive = false;
+  stopAllAudioPlayback();
+  teardownRecognition();
+  stopLiveAudioVisualizer();
+
+  const overlay = document.getElementById('liveVoiceOverlay');
+  if (overlay) overlay.style.display = 'none';
+  const liveBtn = document.getElementById('liveTalkBtn');
+  if (liveBtn) liveBtn.classList.remove('active');
+  setVoiceState('IDLE');
+}
+
+function toggleLiveMute() {
+  if (!isLiveOverlayOpen) return;
+  isLiveMuted = !isLiveMuted;
+  if (isLiveMuted) {
+    if (speechSilenceTimer) {
+      clearTimeout(speechSilenceTimer);
+      speechSilenceTimer = null;
+    }
+    activeSpeechTranscript = '';
+    teardownRecognition();
+    stopWhisperFallbackListening();
+    syncLiveOverlayUI(voiceState);
+  } else {
+    syncLiveOverlayUI('LISTENING');
+    startListening();
+  }
+}
+
+function toggleLiveCaptions() {
+  liveCaptionsVisible = !liveCaptionsVisible;
+  const btn = document.getElementById('liveCaptionsBtn');
+  const box = document.getElementById('liveSubtitlesBox');
+  if (btn) btn.classList.toggle('active', liveCaptionsVisible);
+  if (box) box.style.display = liveCaptionsVisible ? 'flex' : 'none';
+}
+
+function interruptLiveResponse() {
+  if (!isLiveOverlayOpen) return;
+  if (chatAbortController) {
+    try { chatAbortController.abort(); } catch (e) {}
+  }
+  isStreamActive = false;
+  stopAllAudioPlayback();
+  isLiveMuted = false;
+  setVoiceState('LISTENING');
+  scheduleStartListening(200);
+}
+
+function handleLiveOrbTap() {
+  if (!isLiveOverlayOpen) return;
+  if (voiceState === 'SPEAKING' || voiceState === 'PROCESSING' || isStreamActive || voiceQueue.isPlaying || isSpeaking) {
+    interruptLiveResponse();
+  } else if (isLiveMuted) {
+    toggleLiveMute();
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!isLiveOverlayOpen) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeLiveVoiceMode();
+  } else if (e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+    e.preventDefault();
+    if (voiceState === 'SPEAKING' || voiceState === 'PROCESSING' || isStreamActive) {
+      interruptLiveResponse();
+    } else {
+      toggleLiveMute();
+    }
+  }
+});
 
 function toggleVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    appendMsg('bot', 'Voice input is not supported in this browser. Please use Chrome or Edge.', '✦');
+    // Open Live Voice Mode which includes Whisper fallback when browser lacks Web Speech API
+    openLiveVoiceMode();
     return;
   }
 
   unlockAudioPlayback();
 
-  if (isLiveMode) {
+  if (isLiveMode && !isLiveOverlayOpen) {
     isLiveMode = false;
+    isDictating = false;
     if (speechSilenceTimer) {
       clearTimeout(speechSilenceTimer);
       speechSilenceTimer = null;
@@ -1551,18 +2195,64 @@ function toggleVoice() {
       recognition = null;
     }
     setVoiceState('IDLE');
-    appendMsg('bot', 'Live Talk Mode disabled.', '✦');
-    chatHistory.push({ role: 'assistant', content: 'Live Talk Mode disabled.' });
-    saveCurrentThread();
+    return;
+  }
+
+  // Quick dictation into the composer box
+  if (isDictating && recognition) {
+    isDictating = false;
+    try { recognition.stop(); } catch (e) {}
+    setVoiceState('IDLE');
     return;
   }
 
   stopAllAudioPlayback();
-  isLiveMode = true;
-  appendMsg('bot', 'Live Talk Mode activated. Listening continuously...', '✦');
-  chatHistory.push({ role: 'assistant', content: 'Live Talk Mode activated. Listening continuously...' });
-  saveCurrentThread();
-  startListening();
+  isDictating = true;
+  const input = document.getElementById('chatInput');
+  const existingVal = input ? input.value.trim() : '';
+
+  const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+  recognition = new SR();
+  recognition.lang = langConfig[currentLang]?.voiceCode || 'en-IN';
+  recognition.interimResults = true;
+  recognition.continuous = !isMobile;
+
+  recognition.onstart = () => setVoiceState('LISTENING');
+  recognition.onresult = (e) => {
+    const finalChunks = [];
+    const interimChunks = [];
+    for (let i = 0; i < e.results.length; ++i) {
+      const res = e.results[i];
+      if (!res || !res[0]) continue;
+      const trans = (res[0].transcript || '').trim();
+      if (!trans) continue;
+      if (res.isFinal) finalChunks.push(trans);
+      else interimChunks.push(trans);
+    }
+    const dictated = combineFinalAndInterim(mergeTranscriptChunks(finalChunks), mergeTranscriptChunks(interimChunks));
+    if (input && dictated) {
+      input.value = existingVal ? `${existingVal} ${dictated}` : dictated;
+      autoResizeChatInput();
+    }
+  };
+  recognition.onerror = () => {
+    isDictating = false;
+    recognition = null;
+    setVoiceState('IDLE');
+  };
+  recognition.onend = () => {
+    isDictating = false;
+    recognition = null;
+    setVoiceState('IDLE');
+    if (input) input.focus();
+  };
+
+  try {
+    recognition.start();
+  } catch (e) {
+    isDictating = false;
+    setVoiceState('IDLE');
+  }
 }
 
 async function loadAccount() {
@@ -1592,8 +2282,7 @@ async function loadAccount() {
     avatarImg.src = `/static/avatars/${data.username}.jpg?v=${Date.now()}`;
     
     if (data.preferences?.lang) {
-      currentLang = data.preferences.lang;
-      setLang(currentLang);
+      setLang(data.preferences.lang, false);
     }
     loadServerThreads();
     listUserDocuments();
@@ -1962,7 +2651,7 @@ async function savePreferences() {
 
 // Initialization
 renderMessages();
-setLang('en');
+setLang(localStorage.getItem('mikey_lang') || 'en', false);
 setVibe(localStorage.getItem('mikey_vibe') || localStorage.getItem('shadowcall_vibe') || 'shadow');
 loadAccount();
 loadAdminStats();
@@ -2319,10 +3008,12 @@ async function sendMessage(overrideText) {
     const payload = {
       message: text,
       history: cleanHistory,
+      lang: currentLang,
       system_prompt: langConfig[currentLang].systemPrompt,
       thread_id: currentThreadId,
       persona: document.getElementById('personaSelect')?.value || 'executive',
-      tone: document.getElementById('toneSelect')?.value || 'dynamic'
+      tone: document.getElementById('toneSelect')?.value || 'dynamic',
+      voice_mode: isLiveOverlayOpen
     };
 
     const imgUrlToSend = uploadedImageUrl || (localImgDataUrl && localImgDataUrl.length < 500000 ? localImgDataUrl : null);
@@ -2381,6 +3072,7 @@ async function sendMessage(overrideText) {
         
         let unvoicedText = '';
         let hasSpokenFirstChunk = false;
+        let lastRenderAt = 0;
         const prefs = langConfig[currentLang];
         
         while (true) {
@@ -2413,7 +3105,7 @@ async function sendMessage(overrideText) {
             }
             if (!voiceQueue.isPlaying && voiceQueue.queue.length === 0) {
               setVoiceState('IDLE');
-              if (isLiveMode) setTimeout(startListening, 500);
+              if (isLiveMode && !isLiveMuted) scheduleStartListening(180);
             }
             break;
           }
@@ -2421,11 +3113,14 @@ async function sendMessage(overrideText) {
           const chunk = decoder.decode(value, { stream: true });
           fullReply += chunk;
           unvoicedText += chunk;
+          if (isLiveOverlayOpen) {
+            updateLiveSubtitles(null, cleanTextForSpeech(fullReply));
+          }
           
           // Chunk by sentence boundaries if TTS is on or in Live Talk Mode
           if (shouldSpeak) {
              while (true) {
-               const terminatorRegex = (!hasSpokenFirstChunk && unvoicedText.length >= 35)
+               const terminatorRegex = (!hasSpokenFirstChunk && unvoicedText.length >= 18)
                  ? /(?:[\r\n]+|(?<!\b\d)(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|vs|etc|approx|dept|jr|sr|No))[.!?]+(?!\d)|(?<!\b\d)[,:;]+(?!\d))(?=\s+)/i
                  : /(?:[\r\n]+|(?<!\b\d)(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|vs|etc|approx|dept|jr|sr|No))[.!?]+(?!\d))(?=\s+)/i;
 
@@ -2445,6 +3140,15 @@ async function sendMessage(overrideText) {
              }
           }
           
+          const nowTs = performance.now();
+          if (!isLiveOverlayOpen && nowTs - lastRenderAt >= 65) {
+            bubble.innerHTML = formatMarkdown(fullReply);
+            box.scrollTop = box.scrollHeight;
+            lastRenderAt = nowTs;
+          }
+        }
+        
+        if (fullReply) {
           bubble.innerHTML = formatMarkdown(fullReply);
           box.scrollTop = box.scrollHeight;
         }
@@ -2462,7 +3166,7 @@ async function sendMessage(overrideText) {
         
         if (!shouldSpeak) {
           setVoiceState('IDLE');
-          if (isLiveMode) setTimeout(startListening, 500);
+          if (isLiveMode && !isLiveMuted) scheduleStartListening(180);
         }
 
       } else {
@@ -2507,13 +3211,16 @@ async function sendMessage(overrideText) {
             appendMsg('bot', replyText, '✦');
             chatHistory.push({ role: 'assistant', content: replyText });
             saveCurrentThread();
+            if (isLiveOverlayOpen) {
+              updateLiveSubtitles(null, cleanTextForSpeech(replyText));
+            }
             const shouldSpeak = isLiveMode || document.getElementById('ttsToggle')?.checked;
             if (shouldSpeak) {
               const clean = cleanTextForSpeech(replyText);
               if (clean) voiceQueue.add(clean, langConfig[currentLang]?.ttsLang);
             } else {
               setVoiceState('IDLE');
-              if (isLiveMode) setTimeout(startListening, 500);
+              if (isLiveMode && !isLiveMuted) scheduleStartListening(550);
             }
             return;
           }
@@ -2532,16 +3239,22 @@ async function sendMessage(overrideText) {
           input.value = text;
         }
 
-        appendConnectionError();
+        if (isLiveOverlayOpen) {
+          updateLiveSubtitles(null, 'Connection issue — please try speaking again.');
+        } else {
+          appendConnectionError();
+        }
         setVoiceState('IDLE');
-        if (isLiveMode) setTimeout(startListening, 500);
+        if (isLiveMode && !isLiveMuted) setTimeout(startListening, isLiveOverlayOpen ? 400 : 500);
       }
     } finally {
       isStreamActive = false;
       if (sendBtn) sendBtn.disabled = false;
       input.disabled = false;
       input.placeholder = langConfig[currentLang]?.placeholder || "Enter message...";
-      input.focus();
+      if (!isLiveOverlayOpen) input.focus();
+      const stopBtn = document.getElementById('stopChatBtn');
+      if (stopBtn && voiceState !== 'SPEAKING') stopBtn.style.display = 'none';
     }
   }
 

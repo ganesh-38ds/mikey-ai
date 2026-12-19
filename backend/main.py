@@ -107,7 +107,15 @@ async def global_exception_handler(request: Request, exc: Exception):
         content={"detail": f"Internal Server Error: {str(exc)}"}
     )
 
-groq_client = Groq(api_key=GROQ_API_KEY) if (Groq and GROQ_API_KEY) else None
+groq_client = (
+    Groq(
+        api_key=GROQ_API_KEY,
+        timeout=httpx.Timeout(connect=10.0, read=25.0, write=10.0, pool=10.0),
+        max_retries=1,
+    )
+    if (Groq and GROQ_API_KEY)
+    else None
+)
 
 # ── Gemini setup ──────────────────────────────────────────────────────────────
 gemini_client = None

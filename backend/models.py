@@ -11,6 +11,7 @@ class ChatRequest(BaseModel):
     system_prompt: Optional[str] = None   # frontend sends Telugu or English prompt
     persona: Optional[str] = "executive"
     tone: Optional[str] = "dynamic"
+    voice_mode: Optional[bool] = False
 
 class WeatherRequest(BaseModel):
     city: str

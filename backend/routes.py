@@ -11,6 +11,8 @@ from backend.models import *
 from backend.database import *
 
 import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 
 try:
@@ -23,9 +25,12 @@ try:
 except ImportError:
     gTTS = None
 
-# In-memory LRU cache for TTS audio segments
+# In-memory LRU cache for TTS audio segments and live web searches
 _TTS_CACHE = OrderedDict()
-_MAX_TTS_CACHE_SIZE = 300
+_MAX_TTS_CACHE_SIZE = 500
+_EDGE_TTS_COOLDOWN_UNTIL = 0.0
+_LIVE_SEARCH_CACHE = {}
+_LIVE_SEARCH_TTL_SEC = 60.0
 
 def _get_tts_cache(key: str):
     if key in _TTS_CACHE:
@@ -712,7 +717,7 @@ def generate_fallback_vision_report(img, user_prompt="", blip_caption=""):
         return f"✦ **Visual Breakdown**: Image processed ({img.size[0]}x{img.size[1]}px)."
 
 
-def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=None, image_url=None, is_doc_task=False):
+def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=None, image_url=None, is_doc_task=False, temperature: float = 0.5):
     loaded_img = None
     blip_caption = ""
 
@@ -883,7 +888,7 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                     model=model_to_use,
                     messages=messages,
                     max_tokens=500,
-                    temperature=0.6,
+                    temperature=temperature,
                 )
 
                 reply = res.choices[0].message.content
@@ -1074,11 +1079,12 @@ def load_pil_image(image_url: str):
         print(f"Image load error: {e}")
     return None
 
+import html
 import urllib.parse
 import xml.etree.ElementTree as ET
 import httpx
 import datetime
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 def get_dynamic_temporal_context() -> str:
     """Generates an accurate present-day temporal anchor for the system prompt."""
@@ -1095,6 +1101,139 @@ def get_dynamic_temporal_context() -> str:
         f"• Directive: Answer with present-day facts as of {now.year}. Never state that you have a knowledge cutoff or lack real-time access."
     )
 
+def normalize_lang_code(lang: Optional[str]) -> str:
+    """Normalize language preference/request codes into 'en', 'te', or 'tenglish'."""
+    val = (lang or "en").strip().lower()
+    if val in ("tenglish", "te-en", "te_en", "telugu-english", "transliteration"):
+        return "tenglish"
+    if val.startswith("te"):
+        return "te"
+    return "en"
+
+
+def detect_tenglish_request(msg: str) -> bool:
+    """Return True if the user explicitly asks for Telugu in English letters (Tenglish)."""
+    if not msg:
+        return False
+    return bool(re.search(
+        r"\btenglish\b"
+        r"|telugu\s+(?:in|with|using)\s+english(?:\s+letters)?"
+        r"|telugu\s+transliteration"
+        r"|english\s+letters.*\btelugu\b"
+        r"|\btelugu\b.*english\s+letters"
+        r"|roman(?:ized)?\s+telugu",
+        msg,
+        re.IGNORECASE,
+    ))
+
+
+def resolve_effective_lang(req_lang: Optional[str], msg: str, detected_lang: str) -> str:
+    """Resolve effective response language from explicit selection, message cues, and script detection."""
+    norm_req = normalize_lang_code(req_lang)
+    if norm_req == "tenglish" or detect_tenglish_request(msg):
+        return "tenglish"
+    if norm_req == "te" or detected_lang == "te":
+        return "te"
+    return "en"
+
+
+def get_language_instruction(effective_lang: str) -> str:
+    """Return strict language formatting and spelling instructions for the LLM system prompt."""
+    if effective_lang == "tenglish":
+        return (
+            "\n\nCRITICAL LANGUAGE INSTRUCTION (TENGLISH / TELUGU TRANSLITERATION): "
+            "You MUST respond in natural, grammatically accurate Telugu written ONLY using English/Latin letters (Romanized Telugu / Tenglish), "
+            "just like how native Telugu speakers from Hyderabad/AP/Telangana type naturally.\n"
+            "SPELLING & GRAMMAR RULES (FOLLOW STRICTLY — ZERO SPELLING MISTAKES):\n"
+            "- EVERY reply (even short greetings like 'hi' or 'hello') MUST use Telugu words in English letters — NEVER reply in pure English only.\n"
+            "- Greetings: 'Hi! Nenu Mikey. Neeku em help kavali?', 'Hello! Cheppu, em sahayam kavali?', 'Nenu bagunnanu! Nuvvu ela unnav?', 'Cheppu bro' (NEVER invent weird words like 'Annamma' or 'raavula').\n"
+            "- Self-intro: 'Nenu Mikey. Neeku help cheyyadaniki ready ga unnanu.' or 'Neeku em help kavali?'\n"
+            "- When summarizing news or facts, keep English terms/numbers/events natural in English (e.g., '35 years jail sentence', 'cancel ayyindi', 'announce chesaru', 'strike chesaru', 'rescue operations jarugutunnayi') and connect them with simple real Telugu verbs ONLY.\n"
+            "- Example news sentence: '1. US lo healthcare CEO murder case lo Luigi Mangione ki 35 years paina jail sentence vesaru.'\n"
+            "- Correct verb & noun spellings: cheyyali (not cheyalsu), kavali (not kavalsi), varthalu (news — NEVER write 'varalu'), unnanu (I am), undi (it is), unnaayi (they are), "
+            "cheppu / cheppandi (tell), cheyyadaniki (to do), chesthanu (I will do), chesthara (will you do), chesaru (they did — NEVER write 'cheyachu' or 'tharuvachu' for past events), "
+            "ayyindi (happened), jarugutondi (is happening), teliyadu (don't know), gurthu ledu (don't remember), pampinchanu (I sent), ichanu (I gave), ee roju (today).\n"
+            "- NEVER invent garbled Telugu words or fake suffixes like 'varasalukapindi', 'tharuvachu', 'varalu', 'Annamma', 'kavalsi', 'cheyalsu'.\n"
+            "- Do NOT use Telugu script (తెలుగు అక్షరాలు / Unicode Telugu characters) unless explicitly requested.\n"
+            "- ABSOLUTELY NO Chinese, Japanese, Korean, or Hindi/Devanagari scripts."
+        )
+    return (
+        "\n\nCRITICAL INSTRUCTION: If you are responding in Telugu or any other regional language, "
+        "you MUST NOT include any Chinese, Japanese, or unrelated languages in your response. "
+        "Keep your output strictly to the requested language (and English if necessary for technical terms)."
+    )
+
+
+def get_voice_mode_instruction() -> str:
+    """Return conversational spoken-prose rules for Real-Time Live Voice mode."""
+    return (
+        "\n\nREAL-TIME VOICE CONVERSATION MODE (ACTIVE — HIGHEST FORMATTING PRIORITY): "
+        "You are talking live in real time with the user via voice (like ChatGPT Voice or Gemini Live). "
+        "OVERRIDE any numbered-list (`1:`) or `_________________` divider rules above:\n"
+        "- Speak naturally, warmly, and directly like a smart human companion.\n"
+        "- Keep responses concise and fast (1 to 3 short spoken sentences max).\n"
+        "- Output CLEAN SPOKEN PROSE ONLY: NO `1:` numbering, NO `_________________` dividers, NO markdown (**bold**, *italics*, # headings, bullets, code blocks, tables), NO emojis, NO URLs.\n"
+        "- Understand mixed Telugu+English (Tenglish), informal phrasing, and short follow-up questions seamlessly."
+    )
+
+
+def build_base_system_prompt(req: ChatRequest, user, effective_lang: str) -> str:
+    """Assemble the shared system prompt with language, tone, persona, voice, and uploaded document context."""
+    system = req.system_prompt if req.system_prompt else DEFAULT_PROMPT
+    system += f"\n\n{get_dynamic_temporal_context()}\n"
+    system += get_language_instruction(effective_lang)
+
+    if req.tone == "friendly":
+        system += "\n\nTONE INSTRUCTION: You MUST speak in a very friendly, warm, and casual tone. Use approachable language, be empathetic, and act like a good friend."
+    elif req.tone == "professional":
+        system += "\n\nTONE INSTRUCTION: You MUST speak in a strictly professional, formal, and objective tone. Be highly concise, polite, and avoid casual language."
+    elif req.tone == "normal":
+        system += "\n\nTONE INSTRUCTION: Speak in your normal, balanced, factual tone. Be helpful and clear without being overly emotional or rigidly formal."
+    else:
+        system += "\n\nDYNAMIC TONE MATCHING: Analyze the user's tone (e.g., friendly, professional, casual, serious, use of slang, short vs long sentences). You MUST perfectly mirror their behavior and emotional tone. Act like a human peer to the user. Do not explicitly state that you are mirroring them. Maintain your core identity as Mikey."
+
+    system += "\n\nSAFETY AND BEHAVIOR INSTRUCTION: Always maintain absolute respect for the user. Do not misbehave, use inappropriate language, or be rude under any circumstances, even if the user's tone is aggressive. Maintain a helpful and safe demeanor."
+    if req.persona == "technical":
+        system += "\n\nOperating Mode: Technical Specialist. Provide detailed, analytical explanations, include code snippets or structural breakdowns where appropriate."
+    elif req.persona == "creative":
+        system += "\n\nOperating Mode: Creative Strategist. Offer innovative proposals, multi-angle ideas, and engaging options."
+    else:
+        system += "\n\nOperating Mode: Executive Assistant. Be concise, direct, strategic, and focus on high-impact insights."
+
+    if getattr(req, "voice_mode", False):
+        system += get_voice_mode_instruction()
+
+    if user:
+        docs = load_documents(user["id"])
+        if docs:
+            docs_context = build_context_text(docs, max_chars=2000)
+            system += f"\n\nHere are some documents the user has uploaded for context:\n{docs_context}\nUse this context to directly answer the user's specific questions. Do NOT explain or summarize all the papers in the document unless the user explicitly asks for a full summary. Just answer what they specifically asked about, using simple, easy-to-understand language like ChatGPT or Claude."
+
+    return system
+
+
+def resolve_tts_voice(lang: Optional[str]) -> tuple[str, str]:
+    """Return (edge_tts_voice, gtts_lang) for the requested language mode."""
+    norm = normalize_lang_code(lang)
+    if norm == "tenglish":
+        return "en-IN-PrabhatNeural", "en"
+    if norm == "te":
+        return "te-IN-MohanNeural", "te"
+    return "en-US-GuyNeural", "en"
+
+
+def _has_any_term(msg_lower: str, terms: list[str]) -> bool:
+    """Match whole words/phrases for ASCII terms so substrings like 'know' or 'explain' don't trigger false matches."""
+    for t in terms:
+        if t.isascii():
+            if re.search(r'(?<![a-z0-9])' + re.escape(t) + r'(?![a-z0-9])', msg_lower):
+                return True
+        else:
+            if t in msg_lower:
+                return True
+    return False
+
+
 def universal_intent_router(msg: str):
     """Categorizes the user request, detects language, and selects appropriate real-time data pipeline."""
     if not msg:
@@ -1103,11 +1242,15 @@ def universal_intent_router(msg: str):
     msg_lower = msg.lower().strip()
     
     # 1. Language Detection
-    import re
-    lang = "te" if re.search(r'[\u0C00-\u0C7F]', msg_lower) else "en"
+    if detect_tenglish_request(msg_lower):
+        lang = "tenglish"
+    elif re.search(r'[\u0C00-\u0C7F]', msg_lower):
+        lang = "te"
+    else:
+        lang = "en"
     
     # 2. Weather Detection
-    if any(w in msg_lower for w in ["weather", "temperature", "forecast", "climate", "raining", "rain", "వాతావరణం"]):
+    if _has_any_term(msg_lower, ["weather", "temperature", "forecast", "climate", "raining", "rain", "వాతావరణం", "vaatavaranam", "vatavaranam", "varsham"]):
         city_match = re.search(r'(?:in|for|at|around)\s+([a-zA-Z\s]+)', msg_lower)
         city = city_match.group(1).strip() if city_match else msg.strip()
         return {"intent": "WEATHER", "language": lang, "requires_live_data": True, "category": "weather", "query": city}
@@ -1115,9 +1258,9 @@ def universal_intent_router(msg: str):
     # 3. Explicit Time, Current, & Recency Indicators
     time_terms = [
         "today", "latest", "this week", "the week", "of the week", "recent", "recently", "breaking",
-        "currently", "now", "new", "this season", "rankings", "update", "updates", "upcoming",
+        "currently", "right now", "this season", "rankings", "update", "updates", "upcoming",
         "schedule", "premiere", "premiering", "airing", "released", "dropped", "this year", "this month",
-        "yesterday", "tonight", "tomorrow", "present", "ongoing", "status", "developments",
+        "yesterday", "tonight", "tomorrow", "ongoing", "developments",
         "what's going on", "what's happening", "whats going on", "whats happening", "what is happening",
         "what happened", "who won", "winner of", "standings", "leaderboard",
         "who is the current", "who is currently", "who is ceo", "who is president", "who is prime minister",
@@ -1127,43 +1270,48 @@ def universal_intent_router(msg: str):
         "news", "headlines", "scores", "score", "match", "matches", "tournament",
         "stock price", "crypto price", "price of", "market cap",
         "knowledge cutoff", "cutoff date", "real-time awareness",
-        "ఈరోజు", "ఈ వారం", "తాజా", "ప్రస్తుతం", "కొత్తగా", "కొత్త", "వార్తలు", "అప్‌డేట్", "అప్‌డేట్స్", "ఫలితాలు", "ధర"
+        "ఈరోజు", "ఈ వారం", "తాజా", "ప్రస్తుతం", "కొత్తగా", "కొత్త", "వార్తలు", "అప్‌డేట్", "అప్‌డేట్స్", "ఫలితాలు", "ధర",
+        "ee roju", "eroju", "ee varam", "ee week", "varthalu", "prastutam"
     ]
-    has_time = any(t in msg_lower for t in time_terms)
+    has_time = _has_any_term(msg_lower, time_terms)
 
     # 4. Categories & Intent Resolution
-    if any(t in msg_lower for t in ["anime", "అనిమే"]):
-        if has_time or any(t in msg_lower for t in ["news", "releases", "release", "airing", "rankings", "season", "update", "updates", "new", "upcoming", "dropped", "వార్తలు"]):
+    if _has_any_term(msg_lower, ["anime", "అనిమే"]):
+        if has_time or _has_any_term(msg_lower, ["news", "releases", "release", "airing", "rankings", "season", "update", "updates", "new", "upcoming", "dropped", "వార్తలు", "varthalu"]):
             return {"intent": "ANIME_CURRENT", "language": lang, "requires_live_data": True, "category": "anime", "query": f"latest anime release {msg}"}
         return {"intent": "ANIME_RECOMMENDATION", "language": lang, "requires_live_data": False, "category": "anime", "query": msg}
         
-    if any(t in msg_lower for t in ["study", "focus", "retain", "exam", "memorize", "చదువు", "చదవాలి", "పరీక్ష"]):
+    if _has_any_term(msg_lower, ["study", "focus", "retain", "exam", "memorize", "చదువు", "చదవాలి", "పరీక్ష", "chaduvu", "chadavali", "pariksha"]):
         return {"intent": "STUDY", "language": lang, "requires_live_data": False, "category": "study", "query": msg}
         
-    if any(t in msg_lower for t in ["health", "nutrition", "exercise", "sleep", "fitness", "ఆరోగ్య", "హెల్త్", "బరువు", "నిద్ర"]):
-        if has_time or any(t in msg_lower for t in ["news", "వార్తలు", "update", "updates"]):
+    if _has_any_term(msg_lower, ["health", "nutrition", "exercise", "sleep", "fitness", "ఆరోగ్య", "హెల్త్", "బరువు", "నిద్ర", "arogyam", "nidra"]):
+        if has_time or _has_any_term(msg_lower, ["news", "వార్తలు", "varthalu", "update", "updates"]):
             return {"intent": "HEALTH_NEWS", "language": lang, "requires_live_data": True, "category": "health", "query": f"health {msg}"}
         return {"intent": "HEALTH", "language": lang, "requires_live_data": False, "category": "health", "query": msg}
         
-    if any(t in msg_lower for t in ["sports", "cricket", "football", "tennis", "basketball", "క్రీడా", "స్పోర్ట్స్", "క్రికెట్", "మ్యాచ్"]):
-        query = "cricket" if "cricket" in msg_lower or "క్రికెట్" in msg_lower else ("football" if "football" in msg_lower else "sports")
+    if _has_any_term(msg_lower, ["sports", "cricket", "football", "tennis", "basketball", "క్రీడా", "స్పోర్ట్స్", "క్రికెట్", "మ్యాచ్", "kreedalu", "aata"]):
+        query = "cricket" if ("cricket" in msg_lower or "క్రికెట్" in msg_lower) else ("football" if "football" in msg_lower else "sports")
         return {"intent": "SPORTS_NEWS", "language": lang, "requires_live_data": True, "category": "sports", "query": f"{query} {msg}" if has_time else query}
         
-    if any(t in msg_lower for t in ["technology", "tech", "ai", "openai", "smartphone", "gpu", "nvidia", "apple", "google", "meta", "model", "టెక్నాలజీ"]):
-        if has_time or any(t in msg_lower for t in ["news", "updates", "update", "release", "releases", "announcement"]):
+    if _has_any_term(msg_lower, ["technology", "tech", "ai", "openai", "smartphone", "gpu", "nvidia", "apple", "google", "meta", "model", "టెక్నాలజీ"]):
+        if has_time or _has_any_term(msg_lower, ["news", "updates", "update", "release", "releases", "announcement"]):
             return {"intent": "TECHNOLOGY_NEWS", "language": lang, "requires_live_data": True, "category": "technology", "query": f"technology {msg}"}
         return {"intent": "TECHNOLOGY_GENERAL", "language": lang, "requires_live_data": False, "category": "technology", "query": msg}
         
-    if any(t in msg_lower for t in ["business", "stock", "market", "startup", "economy", "crypto", "bitcoin", "వ్యాపారం"]):
+    if _has_any_term(msg_lower, ["business", "stock", "market", "startup", "economy", "crypto", "bitcoin", "వ్యాపారం"]):
         return {"intent": "BUSINESS_NEWS", "language": lang, "requires_live_data": True, "category": "business", "query": msg}
         
-    if any(t in msg_lower for t in ["movie", "entertainment", "box office", "సినిమా", "సినిమాలు", "film"]):
-        if has_time or any(t in msg_lower for t in ["news", "releases", "reviews", "review", "updates", "update"]):
+    if _has_any_term(msg_lower, ["movie", "movies", "entertainment", "box office", "సినిమా", "సినిమాలు", "film", "sinima", "sinimalu"]):
+        if has_time or _has_any_term(msg_lower, ["news", "releases", "reviews", "review", "updates", "update", "latest", "new"]):
             return {"intent": "ENTERTAINMENT_NEWS", "language": lang, "requires_live_data": True, "category": "entertainment", "query": f"latest movies {msg}"}
         return {"intent": "ENTERTAINMENT_GENERAL", "language": lang, "requires_live_data": False, "category": "entertainment", "query": msg}
 
-    if any(t in msg_lower for t in ["news", "headlines", "వార్తలు"]):
-        return {"intent": "LIVE_NEWS", "language": lang, "requires_live_data": True, "category": "general", "query": "news"}
+    if _has_any_term(msg_lower, ["news", "headlines", "వార్తలు", "న్యూస్", "varthalu"]):
+        if _has_any_term(msg_lower, ["world", "world wise", "worldwide", "world wide", "global", "international", "ప్రపంచ", "వరల్డ్"]):
+            return {"intent": "LIVE_NEWS", "language": lang, "requires_live_data": True, "category": "news", "query": "world news"}
+        cleaned_news_q = re.sub(r'\b(?:tell me|give me|what is|what are|latest|today|in|wise)\b', ' ', msg_lower).strip()
+        cleaned_news_q = re.sub(r'\s+', ' ', cleaned_news_q) or "news"
+        return {"intent": "LIVE_NEWS", "language": lang, "requires_live_data": True, "category": "news", "query": cleaned_news_q}
         
     if has_time:
         return {"intent": "LIVE_SEARCH", "language": lang, "requires_live_data": True, "category": "live_web", "query": msg}
@@ -1196,30 +1344,28 @@ def fetch_weather_direct(city: str) -> list:
     return []
 
 def fetch_deep_snippet(url: str, max_chars: int = 2500) -> str:
-    """Extract clean body text from a webpage using BeautifulSoup."""
+    """Extract clean body text from a webpage without requiring BeautifulSoup."""
     if not url or not url.startswith("http"):
         return ""
     try:
-        from bs4 import BeautifulSoup
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
         }
-        with httpx.Client(timeout=6.0, follow_redirects=True, headers=headers) as client:
+        with httpx.Client(timeout=2.5, follow_redirects=True, headers=headers) as client:
             resp = client.get(url)
             if resp.status_code != 200:
                 return ""
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
-                tag.decompose()
-            
-            infobox_text = ""
-            infobox = soup.find("table", class_="infobox")
-            if infobox:
-                infobox_text = infobox.get_text(separator=" | ", strip=True) + "\n\n"
-
-            paragraphs = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 40]
-            if paragraphs or infobox_text:
-                return (infobox_text + " ".join(paragraphs))[:max_chars]
+            raw_html = resp.text
+            cleaned = re.sub(r'<(?:script|style|nav|footer|header|aside|form)[^>]*>[\s\S]*?</(?:script|style|nav|footer|header|aside|form)>', ' ', raw_html, flags=re.IGNORECASE)
+            p_matches = re.findall(r'<p[^>]*>([\s\S]*?)</p>', cleaned, flags=re.IGNORECASE)
+            paragraphs = []
+            for p_raw in p_matches:
+                p_txt = re.sub(r'<[^>]+>', ' ', html.unescape(p_raw))
+                p_txt = re.sub(r'\s+', ' ', p_txt).strip()
+                if len(p_txt) > 40:
+                    paragraphs.append(p_txt)
+            if paragraphs:
+                return " ".join(paragraphs)[:max_chars]
     except Exception:
         pass
     return ""
@@ -1262,11 +1408,61 @@ def fetch_wikipedia_search(query: str, max_results: int = 3) -> list:
         print(f"Wikipedia search error: {e}")
     return []
 
-def fetch_bing_news_rss(query: str, max_items: int = 5) -> list:
-    """Fetch live news from Bing News RSS which is cloud-friendly (Render/AWS)."""
+def _parse_google_news_rss_xml(xml_text: str, max_items: int = 6) -> list:
+    """Parse Google News RSS XML into normalized search result items."""
+    root = ET.fromstring(xml_text)
+    results = []
+    for it in root.findall('.//item')[:max_items]:
+        title = (it.findtext('title') or '').strip()
+        source = (it.findtext('source') or 'Google News').strip()
+        pub_date = (it.findtext('pubDate') or '').strip()
+        link = (it.findtext('link') or '').strip()
+        raw_desc = it.findtext('description') or ''
+        clean_desc = re.sub(r'<[^>]+>', ' ', html.unescape(raw_desc))
+        clean_desc = re.sub(r'\s+', ' ', clean_desc).strip()
+        if not clean_desc:
+            clean_desc = title
+        if title:
+            results.append({
+                "title": title,
+                "source": source,
+                "snippet": clean_desc[:400],
+                "pubDate": pub_date,
+                "link": link,
+            })
+    return results
+
+
+def fetch_google_news_rss(query: str, max_items: int = 6) -> list:
+    """Fetch live real-time news & current-events results from Google News RSS."""
     try:
         import requests
-        import urllib.parse
+        q_norm = (query or "").strip().lower()
+        if q_norm in ("world news", "world", "global news", "international news", "world wise news"):
+            url = "https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en"
+        elif q_norm in ("", "news", "latest news", "top news", "headlines"):
+            url = "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en"
+        else:
+            encoded_q = urllib.parse.quote(query.strip())
+            url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "application/rss+xml, application/xml, text/xml",
+        }
+        r = requests.get(url, headers=headers, timeout=3.5)
+        if r.status_code != 200 or "<rss" not in r.text[:400].lower():
+            return []
+        return _parse_google_news_rss_xml(r.text, max_items=max_items)
+    except Exception as e:
+        print(f"Google News RSS error: {e}")
+        return []
+
+
+def fetch_bing_news_rss(query: str, max_items: int = 5) -> list:
+    """Fetch live news from Bing News RSS when available."""
+    try:
+        import requests
         encoded_q = urllib.parse.quote(query)
         url = f"https://www.bing.com/news/search?q={encoded_q}&format=rss&cc=IN&setmkt=en-IN"
         
@@ -1277,8 +1473,8 @@ def fetch_bing_news_rss(query: str, max_items: int = 5) -> list:
             "Cookie": "SRCHD=AF=NOFORM; SRCHUID=V=2&GUID=0"
         }
         
-        r = requests.get(url, headers=headers, timeout=10.0)
-        if r.status_code != 200:
+        r = requests.get(url, headers=headers, timeout=2.5)
+        if r.status_code != 200 or "<rss" not in r.text[:400].lower():
             return []
             
         root = ET.fromstring(r.text)
@@ -1302,26 +1498,26 @@ def fetch_bing_news_rss(query: str, max_items: int = 5) -> list:
         return []
 
 def fetch_direct_news_fallback(query: str = "") -> list:
-    """A direct RSS fetcher for general top news that never blocks cloud servers."""
+    """A direct HTTPS RSS fetcher for BBC World/Sports/Tech/Business news."""
     try:
         import requests
         
         q_lower = query.lower()
         if "sport" in q_lower or "cricket" in q_lower or "football" in q_lower:
-            url = "http://feeds.bbci.co.uk/sport/rss.xml"
+            url = "https://feeds.bbci.co.uk/sport/rss.xml"
             source_name = "BBC Sports"
         elif "tech" in q_lower or "science" in q_lower:
-            url = "http://feeds.bbci.co.uk/news/technology/rss.xml"
+            url = "https://feeds.bbci.co.uk/news/technology/rss.xml"
             source_name = "BBC Tech"
         elif "business" in q_lower or "economy" in q_lower or "market" in q_lower:
-            url = "http://feeds.bbci.co.uk/news/business/rss.xml"
+            url = "https://feeds.bbci.co.uk/news/business/rss.xml"
             source_name = "BBC Business"
         else:
             url = "https://feeds.bbci.co.uk/news/world/rss.xml"
             source_name = "BBC World News"
             
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        r = requests.get(url, headers=headers, timeout=5.0)
+        r = requests.get(url, headers=headers, timeout=3.0)
         if r.status_code == 200:
             root = ET.fromstring(r.text)
             items = root.findall('.//item')[:4]
@@ -1335,12 +1531,12 @@ def fetch_direct_news_fallback(query: str = "") -> list:
                     "link": it.findtext('link', '')
                 })
             return results
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"BBC RSS error: {e}")
     return []
 
 def fetch_duckduckgo_news_or_text(query: str, max_results: int = 4) -> list:
-    """Fetch live search from DuckDuckGo with Ratelimit safety."""
+    """Fetch live search from DuckDuckGo if installed, otherwise fall back to Google News RSS."""
     try:
         from duckduckgo_search import DDGS
         results = []
@@ -1356,7 +1552,6 @@ def fetch_duckduckgo_news_or_text(query: str, max_results: int = 4) -> list:
                         "link": n.get("url", "")
                     })
             except Exception:
-                # If news fails, try general text
                 text_items = list(ddgs.text(query, max_results=max_results))
                 for t in text_items:
                     results.append({
@@ -1367,67 +1562,95 @@ def fetch_duckduckgo_news_or_text(query: str, max_results: int = 4) -> list:
                         "link": t.get("href", "")
                     })
         return results
+    except ImportError:
+        return fetch_google_news_rss(query, max_items=max_results)
     except Exception as e:
         print(f"DuckDuckGo search error: {e}")
-        return []
+        return fetch_google_news_rss(query, max_items=max_results)
 
-def fetch_realtime_knowledge(query: str, category: str = "general", lang: str = "en") -> list:
+def fetch_realtime_knowledge(query: str, category: str = "general", lang: str = "en", include_deep: bool = True) -> list:
     """
-    Unified Cascading Real-Time Knowledge Engine:
-    - Weather connector for weather questions
-    - Concurrent Google News RSS + DuckDuckGo + Wikipedia
-    - Deep web page excerpt extraction on top URLs
+    Unified Cascading Real-Time Knowledge Engine with 60s TTL cache & parallel execution.
     """
-    if category == "weather" or any(w in query.lower() for w in ["weather", "temperature", "వాతావరణం"]):
+    if category == "weather" or any(w in query.lower() for w in ["weather", "temperature", "వాతావరణం", "vaatavaranam"]):
         weather_res = fetch_weather_direct(query)
         if weather_res:
             return weather_res
 
-    combined = []
-    
+    cache_key = f"{category}:{include_deep}:{query.strip().lower()}"
+    cached = _LIVE_SEARCH_CACHE.get(cache_key)
+    if cached and (time.time() - cached["ts"] < _LIVE_SEARCH_TTL_SEC):
+        return cached["data"]
+
     # Pre-process abbreviations to prevent search engines from thinking "cm" means "centimeter"
     lower_q = query.lower()
     if lower_q.startswith("cm of ") or " cm of " in lower_q or lower_q == "cm":
         query = query.replace("cm", "chief minister").replace("CM", "Chief Minister")
     if lower_q.startswith("pm of ") or " pm of " in lower_q or lower_q == "pm":
         query = query.replace("pm", "prime minister").replace("PM", "Prime Minister")
-    
-    is_news_query = category in ["news", "general"] or "news" in query.lower()
 
-    # 1. Bing News RSS (Bypasses Render IP blocks perfectly for regional queries)
-    bing_news = fetch_bing_news_rss(query)
-    if bing_news:
-        combined.extend(bing_news)
+    is_news_query = category in ["news", "general", "sports", "technology", "business", "entertainment", "health", "anime"] or "news" in query.lower()
+    combined = []
 
-    # 2. DuckDuckGo (Text) ONLY if it's not a news query (DDG Text returns garbage homepages for "news")
-    if len(combined) < 3 and not is_news_query:
-        ddg = fetch_duckduckgo_news_or_text(query)
-        if ddg:
-            combined.extend(ddg)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(fetch_google_news_rss, query, 5),
+            pool.submit(fetch_direct_news_fallback, query if is_news_query else "world"),
+        ]
+        if not is_news_query:
+            futures.append(pool.submit(fetch_wikipedia_search, query))
 
-    # 3. Direct RSS Fallback (if cloud IP is blocked for Bing)
-    if not combined and is_news_query:
-        direct = fetch_direct_news_fallback(query)
-        if direct:
-            combined.extend(direct)
+        try:
+            for fut in as_completed(futures, timeout=4.0):
+                try:
+                    res = fut.result()
+                    if res:
+                        combined.extend(res)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
-    # 4. Wikipedia API fallback (Only for factual/topic queries, NEVER for "news" queries)
-    if len(combined) < 2 and not is_news_query:
-        wiki = fetch_wikipedia_search(query)
-        if wiki:
-            combined.extend(wiki)
+    if not combined:
+        combined = fetch_google_news_rss("world news", max_items=5) or fetch_direct_news_fallback("world")
 
     if not combined:
         return []
 
-    # 5. Deep Page Extraction on the top 1-2 articles for richer context
-    for item in combined[:2]:
-        link = item.get("link", "")
-        if link and link.startswith("http") and "google.com" not in link:
-            deep_text = fetch_deep_snippet(link, max_chars=2500)
-            if deep_text and len(deep_text) > 100:
-                item["snippet"] = deep_text
+    # Deduplicate by normalized title prefix while preserving order
+    deduped = []
+    seen_titles = set()
+    for item in combined:
+        norm_title = re.sub(r'\W+', '', (item.get("title") or "").lower())[:45]
+        if norm_title and norm_title in seen_titles:
+            continue
+        if norm_title:
+            seen_titles.add(norm_title)
+        deduped.append(item)
+    combined = deduped[:8]
 
+    # Parallel deep page extraction for non-Google-redirect links in text mode
+    if include_deep:
+        targets = [
+            item for item in combined[:2]
+            if item.get("link", "").startswith("http")
+            and "news.google.com" not in item.get("link", "")
+            and "google.com" not in item.get("link", "")
+        ]
+        if targets:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [(item, pool.submit(fetch_deep_snippet, item["link"], 1600)) for item in targets]
+                for item, fut in futures:
+                    try:
+                        deep_text = fut.result(timeout=2.5)
+                        if deep_text and len(deep_text) > 100:
+                            item["snippet"] = deep_text
+                    except Exception:
+                        pass
+
+    _LIVE_SEARCH_CACHE[cache_key] = {"ts": time.time(), "data": combined}
+    if len(_LIVE_SEARCH_CACHE) > 100:
+        _LIVE_SEARCH_CACHE.pop(next(iter(_LIVE_SEARCH_CACHE)))
     return combined
 
 # Backwards compatibility wrappers
@@ -1440,7 +1663,7 @@ def fetch_web_search(query, num_results=10):
 def fetch_current_anime(msg: str):
     return fetch_realtime_knowledge(f"latest anime news release {msg}", category='anime', lang='en')
 
-def call_ai_chat_stream(prompt_or_messages, system_instruction, history=None):
+def call_ai_chat_stream(prompt_or_messages, system_instruction, history=None, max_tokens: int = 480, temperature: float = 0.5):
     from backend.main import groq_client
     if not groq_client:
         yield "AI services are currently offline. Please check API keys."
@@ -1457,14 +1680,15 @@ def call_ai_chat_stream(prompt_or_messages, system_instruction, history=None):
 
     messages.append({"role": "user", "content": prompt_or_messages if isinstance(prompt_or_messages, str) else str(prompt_or_messages)})
 
-    candidate_models = ["qwen/qwen3.8-27b", "groq/compound-mini", "openai/gpt-oss-20b"]
+    candidate_models = ["qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
     for model_name in candidate_models:
         try:
+            effective_max_tokens = max(max_tokens, 650) if model_name.startswith("openai/gpt-oss") else max_tokens
             res = groq_client.chat.completions.create(
                 model=model_name,
                 messages=messages,
-                max_tokens=600,
-                temperature=0.6,
+                max_tokens=effective_max_tokens,
+                temperature=temperature,
                 stream=True
             )
 
@@ -1480,6 +1704,13 @@ def call_ai_chat_stream(prompt_or_messages, system_instruction, history=None):
             print(f"Groq stream error with {model_name}: {groq_err}")
             continue
 
+    import backend.main
+    if backend.main.gemini_enabled and backend.main.gemini_client:
+        fallback_reply = call_ai_chat(prompt_or_messages, system_instruction=system_instruction, history=history)
+        if fallback_reply and not fallback_reply.startswith("❌"):
+            yield fallback_reply
+            return
+
     yield "I apologize, but I am having trouble connecting right now. Please try again in a moment."
 
 @app.post("/chat")
@@ -1487,41 +1718,16 @@ def chat(req: ChatRequest, request: Request):
     start_ms = int(time.time() * 1000)
     try:
         user = get_current_user(request)
-        system = req.system_prompt if req.system_prompt else DEFAULT_PROMPT
-        system += f"\n\n{get_dynamic_temporal_context()}\n"
-        system += "\n\nCRITICAL INSTRUCTION: If you are responding in Telugu or any other regional language, you MUST NOT include any Chinese, Japanese, or unrelated languages in your response. Keep your output strictly to the requested language (and English if necessary for technical terms)."
-        
-        
-        if req.tone == "friendly":
-            system += "\n\nTONE INSTRUCTION: You MUST speak in a very friendly, warm, and casual tone. Use approachable language, be empathetic, and act like a good friend."
-        elif req.tone == "professional":
-            system += "\n\nTONE INSTRUCTION: You MUST speak in a strictly professional, formal, and objective tone. Be highly concise, polite, and avoid casual language."
-        elif req.tone == "normal":
-            system += "\n\nTONE INSTRUCTION: Speak in your normal, balanced, factual tone. Be helpful and clear without being overly emotional or rigidly formal."
-        else:
-            system += "\n\nDYNAMIC TONE MATCHING: Analyze the user's tone (e.g., friendly, professional, casual, serious, use of slang, short vs long sentences). You MUST perfectly mirror their behavior and emotional tone. Act like a human peer to the user. Do not explicitly state that you are mirroring them. Maintain your core identity as Mikey."
-
-        system += "\n\nSAFETY AND BEHAVIOR INSTRUCTION: Always maintain absolute respect for the user. Do not misbehave, use inappropriate language, or be rude under any circumstances, even if the user's tone is aggressive. Maintain a helpful and safe demeanor."
-        if req.persona == "technical":
-            system += "\n\nOperating Mode: Technical Specialist. Provide detailed, analytical explanations, include code snippets or structural breakdowns where appropriate."
-        elif req.persona == "creative":
-            system += "\n\nOperating Mode: Creative Strategist. Offer innovative proposals, multi-angle ideas, and engaging options."
-        else:
-            system += "\n\nOperating Mode: Executive Assistant. Be concise, direct, strategic, and focus on high-impact insights."
-
-        if user:
-            docs = load_documents(user["id"])
-            if docs:
-                docs_context = build_context_text(docs, max_chars=2000)
-                system += f"\n\nHere are some documents the user has uploaded for context:\n{docs_context}\nUse this context to directly answer the user's specific questions. Do NOT explain or summarize all the papers in the document unless the user explicitly asks for a full summary. Just answer what they specifically asked about, using simple, easy-to-understand language like ChatGPT or Claude."
-
-        # ── UNIVERSAL INTENT ROUTER & PIPELINE INJECTION ──
-        req_id = f"req_{int(time.time()*1000)}"
-        
         intent_info = universal_intent_router(req.message)
         intent = intent_info["intent"]
         lang = intent_info["language"]
+        effective_lang = resolve_effective_lang(req.lang, req.message, lang)
         req_live = intent_info["requires_live_data"]
+
+        system = build_base_system_prompt(req, user, effective_lang)
+
+        # ── UNIVERSAL INTENT ROUTER & PIPELINE INJECTION ──
+        req_id = f"req_{int(time.time()*1000)}"
         
         print(f"\n[DEBUG] BACKEND CHAT REQUEST")
         print(f"[DEBUG] REQUEST ID: {req_id}")
@@ -1532,10 +1738,11 @@ def chat(req: ChatRequest, request: Request):
         if req_live:
             search_query = intent_info.get("query", req.message)
             category = intent_info.get("category", "general")
+            is_voice = bool(getattr(req, "voice_mode", False))
             print(f"[DEBUG] LIVE RETRIEVAL: {search_query} ({category})")
-            live_data = fetch_realtime_knowledge(search_query, category=category, lang=lang)
+            live_data = fetch_realtime_knowledge(search_query, category=category, lang=lang, include_deep=not is_voice)
             if not live_data:
-                live_data = fetch_realtime_knowledge(req.message, category="general", lang=lang)
+                live_data = fetch_realtime_knowledge(req.message, category="general", lang=lang, include_deep=not is_voice)
                 
             if live_data:
                 print(f"[DEBUG] LIVE ARTICLES RETRIEVED: {len(live_data)}")
@@ -1549,6 +1756,11 @@ def chat(req: ChatRequest, request: Request):
                     f"{context_str}\n"
                     "=====================================\n\n"
                 )
+            else:
+                system += (
+                    "\n\nNOTE: Live web search returned no articles for this exact query right now. "
+                    "NEVER say you lack web access or internet capability; politely ask the user to retry or specify a topic/region."
+                )
 
         else:
             if intent == "ANIME_RECOMMENDATION":
@@ -1560,7 +1772,14 @@ def chat(req: ChatRequest, request: Request):
 
         print(f"[DEBUG] LLM SUMMARY: executing...")
 
-        reply = call_ai_chat(req.message, system_instruction=system, history=req.history, image_url=req.image_url, is_doc_task=False)
+        reply = call_ai_chat(
+            req.message,
+            system_instruction=system,
+            history=req.history,
+            image_url=req.image_url,
+            is_doc_task=False,
+            temperature=0.4 if effective_lang == "tenglish" else 0.5,
+        )
 
         if user and req.thread_id:
             save_chat_message(user["id"], req.thread_id, "user", req.message, req.image_url)
@@ -1580,52 +1799,33 @@ def chat(req: ChatRequest, request: Request):
 @app.post("/stream_chat")
 async def stream_chat(req: ChatRequest, request: Request):
     user = get_current_user(request)
-    system = req.system_prompt if req.system_prompt else DEFAULT_PROMPT
-    system += f"\n\n{get_dynamic_temporal_context()}\n"
-    system += "\n\nCRITICAL INSTRUCTION: If you are responding in Telugu or any other regional language, you MUST NOT include any Chinese, Japanese, or unrelated languages in your response. Keep your output strictly to the requested language (and English if necessary for technical terms)."
-    
-    system += "\n\nSAFETY AND BEHAVIOR INSTRUCTION: Always maintain absolute respect for the user. Do not misbehave, use inappropriate language, or be rude under any circumstances, even if the user's tone is aggressive. Maintain a helpful and safe demeanor."
-    
-    if req.tone == "friendly":
-        system += "\n\nTONE INSTRUCTION: You MUST speak in a very friendly, warm, and casual tone. Use approachable language, be empathetic, and act like a good friend."
-    elif req.tone == "professional":
-        system += "\n\nTONE INSTRUCTION: You MUST speak in a strictly professional, formal, and objective tone. Be highly concise, polite, and avoid casual language."
-    elif req.tone == "normal":
-        system += "\n\nTONE INSTRUCTION: Speak in your normal, balanced, factual tone. Be helpful and clear without being overly emotional or rigidly formal."
-    else:
-        system += "\n\nDYNAMIC TONE MATCHING: Analyze the user's tone (e.g., friendly, professional, casual, serious, use of slang, short vs long sentences). You MUST perfectly mirror their behavior and emotional tone. Act like a human peer to the user. Do not explicitly state that you are mirroring them. Maintain your core identity as Mikey."
-    
-    if req.persona == "technical":
-        system += "\n\nOperating Mode: Technical Specialist. Provide detailed, analytical explanations, include code snippets or structural breakdowns where appropriate."
-    elif req.persona == "creative":
-        system += "\n\nOperating Mode: Creative Strategist. Offer innovative proposals, multi-angle ideas, and engaging options."
-    else:
-        system += "\n\nOperating Mode: Executive Assistant. Be concise, direct, strategic, and focus on high-impact insights."
-
-    if user:
-        docs = load_documents(user["id"])
-        if docs:
-            docs_context = build_context_text(docs, max_chars=2000)
-            system += f"\n\nHere are some documents the user has uploaded for context:\n{docs_context}\nUse this context to directly answer the user's specific questions. Do NOT explain or summarize all the papers in the document unless the user explicitly asks for a full summary. Just answer what they specifically asked about, using simple, easy-to-understand language like ChatGPT or Claude."
-
     req_id = f"req_{int(time.time()*1000)}"
     intent_info = universal_intent_router(req.message)
     intent = intent_info["intent"]
     lang = intent_info["language"]
+    effective_lang = resolve_effective_lang(req.lang, req.message, lang)
     req_live = intent_info["requires_live_data"]
+
+    system = build_base_system_prompt(req, user, effective_lang)
     
     live_data = None
     if req_live:
         search_query = intent_info.get("query", req.message)
         category = intent_info.get("category", "general")
+        is_voice = bool(getattr(req, "voice_mode", False))
         print(f"[DEBUG] STREAM LIVE SEARCH: {search_query} ({category})")
-        live_data = await asyncio.to_thread(fetch_realtime_knowledge, search_query, category, lang)
+        live_data = await asyncio.to_thread(fetch_realtime_knowledge, search_query, category, lang, not is_voice)
         if not live_data:
-            live_data = await asyncio.to_thread(fetch_realtime_knowledge, req.message, "general", lang)
+            live_data = await asyncio.to_thread(fetch_realtime_knowledge, req.message, "general", lang, not is_voice)
             
         if live_data:
             print(f"[DEBUG] STREAM LIVE DATA ITEMS: {len(live_data)}")
             context_str = "\n".join([f"- Title: {n['title']}\n  Source: {n['source']} ({n.get('pubDate', '')})\n  Snippet: {n.get('snippet', '')}" for n in live_data])
+            live_lang_rule = (
+                "Format your response clearly in natural Telugu using English letters (Tenglish / Telugu transliteration)."
+                if effective_lang == "tenglish"
+                else "Format your response clearly. If the user asked in Telugu, translate the summary and respond entirely in Telugu."
+            )
             system += (
                 f"\n\nCRITICAL REAL-TIME GROUNDING (Operating Year 2026):\n"
                 f"The user is asking for current, live, or real-time information. Real-time web intelligence has been retrieved below.\n"
@@ -1635,7 +1835,12 @@ async def stream_chat(req: ChatRequest, request: Request):
                 f"=== RETRIEVED REAL-TIME WEB DATA ===\n"
                 f"{context_str}\n"
                 f"=====================================\n\n"
-                f"Format your response clearly. If the user asked in Telugu, translate the summary and respond entirely in Telugu."
+                f"{live_lang_rule}"
+            )
+        else:
+            system += (
+                "\n\nNOTE: Live web search returned no articles for this exact query right now. "
+                "NEVER say you lack web access or internet capability; politely ask the user to retry or specify a topic/region."
             )
 
     if not req_live:
@@ -1661,12 +1866,36 @@ async def stream_chat(req: ChatRequest, request: Request):
                 )
                 yield full_reply
             else:
-                for chunk in call_ai_chat_stream(req.message, system, req.history):
-                    full_reply += chunk
-                    yield chunk
+                loop = asyncio.get_running_loop()
+                chunk_queue: asyncio.Queue = asyncio.Queue()
+                sentinel = object()
+                stream_kwargs = {}
+                if getattr(req, "voice_mode", False):
+                    stream_kwargs["max_tokens"] = 160
+                if effective_lang == "tenglish":
+                    stream_kwargs["temperature"] = 0.4
+
+                def _run_stream():
+                    try:
+                        for c in call_ai_chat_stream(req.message, system, req.history, **stream_kwargs):
+                            loop.call_soon_threadsafe(chunk_queue.put_nowait, c)
+                    except Exception as err:
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, err)
+                    finally:
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, sentinel)
+
+                threading.Thread(target=_run_stream, daemon=True).start()
+                while True:
+                    item = await chunk_queue.get()
+                    if item is sentinel:
+                        break
+                    if isinstance(item, Exception):
+                        raise item
+                    full_reply += item
+                    yield item
                     
-            # Append programmatic sources for live data
-            if getattr(req, 'live_data_fetched', False) or (req_live and live_data):
+            # Append programmatic sources for live data (skip markdown links in spoken voice mode)
+            if not getattr(req, 'voice_mode', False) and (getattr(req, 'live_data_fetched', False) or (req_live and live_data)):
                 sources_text = "\n\n**Sources:**\n"
                 for n in live_data[:4]:
                     if n.get('link'):
@@ -1721,47 +1950,73 @@ async def tts(text: str, lang: str = "en", rate: Optional[str] = None):
                 except Exception:
                     tts_rate = "+0%"
 
-        is_te = lang.lower().startswith("te")
-        voice = "te-IN-MohanNeural" if is_te else "en-US-GuyNeural"
-        cache_key = hashlib.md5(f"{clean_text}:{voice}:{tts_rate}".encode("utf-8")).hexdigest()
+        global _EDGE_TTS_COOLDOWN_UNTIL
+        voice, gtts_lang = resolve_tts_voice(lang)
+        is_tenglish = normalize_lang_code(lang) == "tenglish"
+        cache_key = hashlib.md5(f"{clean_text}:{voice}:{tts_rate}:{'in' if is_tenglish else gtts_lang}".encode("utf-8")).hexdigest()
 
         # Check in-memory cache
         cached_bytes = _get_tts_cache(cache_key)
         if cached_bytes:
-            return Response(content=cached_bytes, media_type="audio/mpeg", headers={"Cache-Control": "public, max-age=86400"})
+            return Response(
+                content=cached_bytes,
+                media_type="audio/mpeg",
+                headers={
+                    "Cache-Control": "public, max-age=86400",
+                    "Accept-Ranges": "none",
+                    "Content-Length": str(len(cached_bytes)),
+                },
+            )
 
         audio_bytes = None
 
-        # Method 1: Edge-TTS with timeout
-        try:
-            import edge_tts
-            communicate = edge_tts.Communicate(clean_text, voice, rate=tts_rate)
-            audio_io = BytesIO()
+        # Method 1: Edge-TTS with fast 1.8s timeout and 10-min cooldown on 403/network failures
+        if time.time() >= _EDGE_TTS_COOLDOWN_UNTIL:
+            try:
+                import edge_tts
+                communicate = edge_tts.Communicate(clean_text, voice, rate=tts_rate)
+                audio_io = BytesIO()
 
-            async def _collect_edge():
-                async for chunk in communicate.stream():
-                    if chunk["type"] == "audio":
-                        audio_io.write(chunk["data"])
+                async def _collect_edge():
+                    async for chunk in communicate.stream():
+                        if chunk["type"] == "audio":
+                            audio_io.write(chunk["data"])
 
-            await asyncio.wait_for(_collect_edge(), timeout=8.0)
-            audio_bytes = audio_io.getvalue()
-        except Exception as edge_err:
-            print(f"Edge-TTS failed/timed out for '{clean_text[:25]}...': {edge_err}. Attempting gTTS fallback...")
+                await asyncio.wait_for(_collect_edge(), timeout=1.8)
+                audio_bytes = audio_io.getvalue()
+            except Exception as edge_err:
+                err_msg = str(edge_err)
+                if "403" in err_msg or "getaddrinfo" in err_msg or "Timeout" in type(edge_err).__name__ or "Connection" in err_msg:
+                    _EDGE_TTS_COOLDOWN_UNTIL = time.time() + 600.0
+                print(f"Edge-TTS failed/timed out for '{clean_text[:25]}...': {edge_err}. Attempting gTTS fallback...")
 
-        # Method 2: gTTS Fallback
+        # Method 2: Non-blocking gTTS Fallback (runs in threadpool so event loop never stalls)
         if not audio_bytes and gTTS:
             try:
-                gtts_lang = "te" if is_te else "en"
-                tts_obj = gTTS(text=clean_text, lang=gtts_lang, slow=False)
-                audio_io = BytesIO()
-                tts_obj.write_to_fp(audio_io)
-                audio_bytes = audio_io.getvalue()
+                def _synth_gtts():
+                    tts_kwargs = {"text": clean_text, "lang": gtts_lang, "slow": False}
+                    if is_tenglish:
+                        tts_kwargs["tld"] = "co.in"
+                    tts_obj = gTTS(**tts_kwargs)
+                    buf = BytesIO()
+                    tts_obj.write_to_fp(buf)
+                    return buf.getvalue()
+
+                audio_bytes = await asyncio.to_thread(_synth_gtts)
             except Exception as gtts_err:
                 print(f"gTTS fallback failed: {gtts_err}")
 
         if audio_bytes:
             _set_tts_cache(cache_key, audio_bytes)
-            return Response(content=audio_bytes, media_type="audio/mpeg", headers={"Cache-Control": "public, max-age=86400"})
+            return Response(
+                content=audio_bytes,
+                media_type="audio/mpeg",
+                headers={
+                    "Cache-Control": "public, max-age=86400",
+                    "Accept-Ranges": "none",
+                    "Content-Length": str(len(audio_bytes)),
+                },
+            )
 
         raise HTTPException(status_code=500, detail="Voice synthesis failed across all providers")
     except HTTPException:
@@ -1781,50 +2036,188 @@ async def transcribe_audio(file: UploadFile = File(...), lang: Optional[str] = "
             raise HTTPException(status_code=400, detail="Empty audio received")
         
         file_tuple = (file.filename or "recording.webm", audio_content, file.content_type or "audio/webm")
-        whisper_lang = "te" if (lang and lang.lower().startswith("te")) else "en"
+        norm_lang = normalize_lang_code(lang)
+        whisper_kwargs = {
+            "file": file_tuple,
+            "model": "whisper-large-v3-turbo" if norm_lang == "en" else "whisper-large-v3",
+            "response_format": "json",
+            "temperature": 0.0,
+        }
+        if norm_lang == "te":
+            whisper_kwargs["language"] = "te"
+            whisper_kwargs["prompt"] = "తెలుగు సంభాషణ. Mikey AI అసిస్టెంట్."
+        elif norm_lang == "tenglish":
+            whisper_kwargs["prompt"] = (
+                "Tenglish (Telugu and English mixed) voice conversation with Mikey AI. "
+                "Common words: Nanna, Mikey, ela unnav, ee roju, news cheppu, weather, help, em chesthunnav."
+            )
+        else:
+            whisper_kwargs["language"] = "en"
+            whisper_kwargs["prompt"] = "Natural English voice conversation with Mikey AI assistant."
 
-        transcription = groq_client.audio.transcriptions.create(
-            file=file_tuple,
-            model="whisper-large-v3-turbo",
-            response_format="json",
-            language=whisper_lang
-        )
-        return {"text": transcription.text.strip()}
+        def _run_whisper():
+            return groq_client.audio.transcriptions.create(**whisper_kwargs)
+
+        transcription = await asyncio.to_thread(_run_whisper)
+        text_out = (transcription.text or "").strip()
+        norm_check = re.sub(r'[^a-zA-Z0-9\u0C00-\u0C7F]+', ' ', text_out).strip().lower()
+        noise_hallucinations = {
+            "thank you", "thanks for watching", "thank you for watching",
+            "you", "bye", "subtitles by the amara org community",
+        }
+        if not norm_check or len(norm_check) < 2 or norm_check in noise_hallucinations:
+            return {"text": ""}
+        return {"text": text_out}
     except HTTPException:
         raise
     except Exception as e:
         print("Audio transcription error:", e)
         raise HTTPException(status_code=500, detail=str(e))
 
+def _wmo_weather_info(code: int, is_day: int = 1) -> tuple[str, str]:
+    """Map Open-Meteo WMO weather codes to (description, OWM-style icon code)."""
+    suffix = "d" if is_day else "n"
+    if code == 0:
+        return "Clear Sky", f"01{suffix}"
+    if code in (1, 2):
+        return "Partly Cloudy", f"02{suffix}"
+    if code == 3:
+        return "Overcast Clouds", f"04{suffix}"
+    if code in (45, 48):
+        return "Foggy", f"50{suffix}"
+    if code in (51, 53, 55, 56, 57):
+        return "Drizzle", f"09{suffix}"
+    if code in (61, 63, 65, 66, 67, 80, 81, 82):
+        return "Rain", f"10{suffix}"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "Snow", f"13{suffix}"
+    if code in (95, 96, 99):
+        return "Thunderstorm", f"11{suffix}"
+    return "Clear", f"02{suffix}"
+
+
+def _fetch_weather_openmeteo(city: str):
+    import requests
+    geo = requests.get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={"name": city, "count": 1, "language": "en", "format": "json"},
+        timeout=(3.0, 5.0),
+    )
+    if geo.status_code != 200:
+        return None
+    results = geo.json().get("results") or []
+    if not results:
+        return "NOT_FOUND"
+    loc = results[0]
+    fc = requests.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": loc["latitude"],
+            "longitude": loc["longitude"],
+            "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day",
+        },
+        timeout=(3.0, 5.0),
+    )
+    if fc.status_code != 200:
+        return None
+    cur = fc.json().get("current") or {}
+    desc, icon = _wmo_weather_info(int(cur.get("weather_code", 0)), int(cur.get("is_day", 1)))
+    return {
+        "city": loc.get("name", city.title()),
+        "country": loc.get("country_code") or loc.get("country", ""),
+        "temp": round(float(cur.get("temperature_2m", 0))),
+        "feels_like": round(float(cur.get("apparent_temperature", cur.get("temperature_2m", 0)))),
+        "humidity": round(float(cur.get("relative_humidity_2m", 0))),
+        "description": desc,
+        "icon": icon,
+        "wind": round(float(cur.get("wind_speed_10m", 0))),
+    }
+
+
+def _fetch_weather_owm(city: str):
+    if not WEATHER_API_KEY:
+        return None
+    import requests
+    r = requests.get(
+        "https://api.openweathermap.org/data/2.5/weather",
+        params={"q": city, "appid": WEATHER_API_KEY, "units": "metric"},
+        timeout=(3.0, 5.0),
+    )
+    if r.status_code == 404:
+        return "NOT_FOUND"
+    if r.status_code != 200:
+        return None
+    d = r.json()
+    return {
+        "city": d["name"],
+        "country": d["sys"]["country"],
+        "temp": round(d["main"]["temp"]),
+        "feels_like": round(d["main"]["feels_like"]),
+        "humidity": d["main"]["humidity"],
+        "description": d["weather"][0]["description"].title(),
+        "icon": d["weather"][0]["icon"],
+        "wind": round(d["wind"]["speed"] * 3.6),
+    }
+
+
+def _fetch_weather_wttr(city: str):
+    import requests
+    encoded = urllib.parse.quote(city)
+    r = requests.get(
+        f"https://wttr.in/{encoded}?format=j1",
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=(3.0, 5.0),
+    )
+    if r.status_code != 200:
+        return None
+    data = r.json()
+    cur = (data.get("current_condition") or [None])[0]
+    area = (data.get("nearest_area") or [{}])[0]
+    if not cur:
+        return None
+    area_name = ((area.get("areaName") or [{}])[0]).get("value") or city.title()
+    country_name = ((area.get("country") or [{}])[0]).get("value") or ""
+    desc = ((cur.get("weatherDesc") or [{}])[0]).get("value") or "Clear"
+    return {
+        "city": area_name,
+        "country": country_name,
+        "temp": round(float(cur.get("temp_C", 0))),
+        "feels_like": round(float(cur.get("FeelsLikeC", cur.get("temp_C", 0)))),
+        "humidity": round(float(cur.get("humidity", 0))),
+        "description": desc.title(),
+        "icon": "02d",
+        "wind": round(float(cur.get("windspeedKmph", 0))),
+    }
+
+
+def _resolve_weather_sync(city: str):
+    not_found_votes = 0
+    for fetcher in (_fetch_weather_openmeteo, _fetch_weather_owm, _fetch_weather_wttr):
+        try:
+            res = fetcher(city)
+            if res == "NOT_FOUND":
+                not_found_votes += 1
+                continue
+            if isinstance(res, dict):
+                return res, None
+        except Exception as err:
+            print(f"Weather provider {fetcher.__name__} failed for '{city}': {type(err).__name__}: {err}")
+            continue
+    return None, not_found_votes
+
+
 @app.post("/weather")
 async def weather(req: WeatherRequest):
-    try:
-        if not WEATHER_API_KEY:
-            raise HTTPException(status_code=500, detail="WEATHER_API_KEY not configured")
-        url = (
-            f"https://api.openweathermap.org/data/2.5/weather"
-            f"?q={req.city}&appid={WEATHER_API_KEY}&units=metric"
-        )
+    city = (req.city or "").strip()
+    if not city:
+        raise HTTPException(status_code=400, detail="City name is required")
 
-        async with httpx.AsyncClient() as client:
-            r = await client.get(url, timeout=10)
-        if r.status_code != 200:
-            raise HTTPException(status_code=404, detail="City not found")
-        d = r.json()
-        return {
-            "city": d["name"],
-            "country": d["sys"]["country"],
-            "temp": round(d["main"]["temp"]),
-            "feels_like": round(d["main"]["feels_like"]),
-            "humidity": d["main"]["humidity"],
-            "description": d["weather"][0]["description"].title(),
-            "icon": d["weather"][0]["icon"],
-            "wind": round(d["wind"]["speed"] * 3.6),
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    result, not_found_votes = await asyncio.to_thread(_resolve_weather_sync, city)
+    if result:
+        return result
+    if not_found_votes and not_found_votes > 0:
+        raise HTTPException(status_code=404, detail="City not found")
+    raise HTTPException(status_code=503, detail="Weather service temporarily unavailable")
 
 @app.post("/open-url")
 def open_url_endpoint(req: OpenUrlRequest):
