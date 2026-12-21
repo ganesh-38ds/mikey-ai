@@ -1355,10 +1355,19 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
 
 
 def _refine_image_prompt(raw_prompt: str) -> str:
-    """Translate Tenglish/Telugu or refine short prompts into a descriptive English image prompt via Groq."""
+    """Translate Tenglish/Telugu prompts to English; return pure English prompts immediately with 0ms latency."""
     clean = (raw_prompt or "").strip()
     if not clean:
         return "creative digital artwork"
+
+    has_telugu = bool(re.search(r'[\u0C00-\u0C7F]', clean))
+    has_tenglish = _has_any_term(
+        clean.lower(),
+        ["oka", "daggara", "meeda", "lo", "ki", "chala", "andamaina", "bomma", "pilla", "nadi", "konda", "suryudu"],
+    )
+    if not (has_telugu or has_tenglish):
+        return clean
+
     import backend.main
     if backend.main.groq_client:
         try:
@@ -1368,15 +1377,15 @@ def _refine_image_prompt(raw_prompt: str) -> str:
                     {
                         "role": "system",
                         "content": (
-                            "Convert the user's request into one concise, vivid English text-to-image prompt "
-                            "(under 25 words). If it is in Telugu or Tenglish (Telugu in English letters), translate "
-                            "the scene faithfully into English. Reply with ONLY the prompt text, no quotes."
+                            "Translate this Telugu or Tenglish (Telugu in English letters) scene into one concise, "
+                            "vivid English text-to-image prompt (under 25 words). Reply with ONLY the prompt text, no quotes."
                         ),
                     },
                     {"role": "user", "content": clean},
                 ],
                 max_tokens=80,
                 temperature=0.3,
+                timeout=4.0,
             )
             refined = (res.choices[0].message.content or "").strip().strip('"\'`')
             if refined and len(refined) >= 3:
@@ -1391,11 +1400,11 @@ def generate_free_image(user_prompt: str) -> tuple[str, str]:
     refined = _refine_image_prompt(user_prompt)
     seed = random.randint(1, 9999999)
     encoded = urllib.parse.quote(refined, safe="")
-    pollinations_url = f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true&seed={seed}"
+    pollinations_url = f"https://image.pollinations.ai/prompt/{encoded}?width=512&height=512&nologo=true&seed={seed}"
 
     if httpx:
         try:
-            with httpx.Client(timeout=22.0, follow_redirects=True) as client:
+            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
                 r = client.get(pollinations_url, headers={"User-Agent": "Mozilla/5.0 MikeyAI/1.0"})
             ctype = (r.headers.get("content-type") or "").lower()
             if r.status_code == 200 and ctype.startswith("image/") and len(r.content) >= 2000:

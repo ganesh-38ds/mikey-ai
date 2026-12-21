@@ -152,6 +152,16 @@ function handleGeneratedImgError(imgEl) {
   const wrap = imgEl.closest('.generated-img-wrap');
   const src = imgEl.getAttribute('src') || '';
   if (!wrap) return;
+  if (!imgEl.dataset.retried) {
+    imgEl.dataset.retried = '1';
+    const sep = src.includes('?') ? '&' : '?';
+    setTimeout(() => {
+      if (document.body.contains(imgEl)) {
+        imgEl.src = src + sep + 'retry=' + Date.now();
+      }
+    }, 2500);
+    return;
+  }
   const note = document.createElement('div');
   note.className = 'generated-img-fallback';
   note.textContent = 'Free image generator is temporarily busy — ';
