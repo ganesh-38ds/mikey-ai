@@ -2057,6 +2057,8 @@ def _fetch_bing_edu_links(query: str, max_results: int = 3) -> list:
             low_href = href.lower()
             if not href.startswith("http") or not any(dom in low_href for dom in allowed_domains):
                 continue
+            if any(bad in low_href for bad in ("httpd.apache.org", "download.cgi", "apache.org/", "/explore", "/dashboard")):
+                continue
             m_desc = re.search(r'<p[^>]*>([\s\S]*?)</p>', block)
             desc = re.sub(r'<[^>]+>', '', m_desc.group(1)).strip() if m_desc else ""
             src_name = "GeeksforGeeks" if "geeksforgeeks.org" in low_href else ("W3Schools" if "w3schools.com" in low_href else "Web Reference")
@@ -2116,11 +2118,14 @@ def fetch_educational_resources(query: str) -> list:
             "link": f"https://www.google.com/search?q={enc}",
         },
     ]
-    existing_hosts = {item.get("source", "").lower() for item in combined}
+    existing_sources = {item.get("source", "").lower() for item in combined}
+    # Ensure GeeksforGeeks, W3Schools, Google Search, and Wikipedia are always cleanly represented
+    prioritized = []
     for c in curated:
-        if c["source"].lower() not in existing_hosts or len(combined) < 4:
-            combined.append(c)
-    return combined[:6]
+        if c["source"].lower() not in existing_sources:
+            prioritized.append(c)
+    combined = (prioritized + combined) if len(combined) <= 2 else (combined[:2] + prioritized)
+    return combined[:5]
 
 
 def fetch_realtime_knowledge(query: str, category: str = "general", lang: str = "en", include_deep: bool = True) -> list:
@@ -2274,9 +2279,9 @@ def call_ai_chat_stream(prompt_or_messages, system_instruction, history=None, ma
 def _get_knowledge_diagram_instruction() -> str:
     return (
         "\n\nKNOWLEDGE & DIAGRAM MODE:\n"
-        "- Give a clear, accurate technical/study explanation with key components and step-by-step flow.\n"
-        "- Include ONE valid Mermaid diagram inside a ```mermaid code fence (e.g. flowchart TD or flowchart LR) illustrating the architecture, pipeline, or concept visually.\n"
-        "- Keep Mermaid node syntax strictly valid: use simple IDs like A[\"Driver Program (SparkContext)\"] --> B[\"Cluster Manager\"]; do NOT put double quotes or HTML tags inside node labels.\n"
+        "- Give a concise, crystal-clear explanation (under 220 words) with key components & flow.\n"
+        "- Include ONE compact, valid Mermaid diagram (6-9 nodes) inside a ```mermaid code fence (e.g. flowchart TD) right after the core summary so the fence closes cleanly.\n"
+        "- Keep Mermaid labels inside double quotes like A[\"Driver Program (SparkContext)\"] --> B[\"Cluster Manager\"]; NEVER leave unclosed quotes or unclosed ``` fences.\n"
         "- NEVER invent markdown image URLs (`![...](...)`); verified GeeksforGeeks, W3Schools, Wikipedia, and Google resource links are attached automatically."
     )
 
@@ -2473,6 +2478,8 @@ async def stream_chat(req: ChatRequest, request: Request):
                 stream_kwargs = {}
                 if getattr(req, "voice_mode", False):
                     stream_kwargs["max_tokens"] = 160
+                elif intent == "KNOWLEDGE_DIAGRAM":
+                    stream_kwargs["max_tokens"] = 950
                 if effective_lang == "tenglish":
                     stream_kwargs["temperature"] = 0.4
 
@@ -2498,10 +2505,10 @@ async def stream_chat(req: ChatRequest, request: Request):
             # Append programmatic sources for live data (skip markdown links in spoken voice mode)
             if not getattr(req, 'voice_mode', False) and (getattr(req, 'live_data_fetched', False) or (req_live and live_data)):
                 sources_text = "\n\n**Sources:**\n"
-                for n in live_data[:4]:
+                for n in live_data[:5]:
                     if n.get('link'):
                         raw_title = n.get('title') or n.get('source') or 'Source'
-                        short_title = raw_title.split(' - ')[0].split(' | ')[0][:50]
+                        short_title = raw_title.split(' - ')[0].split(' | ')[0][:55]
                         sources_text += f"- [{short_title}]({n['link']})\n"
                 full_reply += sources_text
                 yield sources_text
