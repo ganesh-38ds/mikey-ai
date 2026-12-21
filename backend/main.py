@@ -205,7 +205,7 @@ ALWAYS respond in this exact format:
 
 
 from fastapi.staticfiles import StaticFiles
-from fastapi.staticfiles import StaticFiles
 from backend.routes import router
 app.include_router(router)
 app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend")), name="static")
+app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")

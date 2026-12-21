@@ -517,9 +517,9 @@ def upload_document(request: Request, file: UploadFile = File(...)):
         if os.path.exists(path): os.remove(path)
         raise HTTPException(status_code=500, detail=f"Failed to process document: {str(e)}")
 
-    store_document(user["id"], safe_name, text)
+    doc_id = store_document(user["id"], safe_name, text)
     log_event(user["id"], "document_uploaded", safe_name)
-    return {"ok": True, "filename": safe_name, "message": "Document uploaded successfully"}
+    return {"ok": True, "doc_id": doc_id, "filename": safe_name, "message": f"Uploaded {safe_name} successfully"}
 
 @app.get("/documents")
 def list_user_documents(request: Request):
@@ -642,109 +642,86 @@ def analyze_pil_image_attributes(img):
         return f"\n\n[Attached Image Asset: {img.size[0]}x{img.size[1]}px]"
 
 
-def generate_fallback_vision_report(img, user_prompt="", blip_caption=""):
-    """Generate a rich vision analysis report, using BLIP caption if available."""
-    if not img:
-        return "✦ **Visual Analysis**: No image file attached."
+def _pil_to_jpeg_bytes(img, max_dim: int = 1280) -> bytes:
+    """Resize a PIL image reasonably and encode as JPEG bytes for multimodal APIs."""
+    copy_img = img.copy()
+    copy_img.thumbnail((max_dim, max_dim))
+    buf = BytesIO()
+    copy_img.save(buf, format="JPEG", quality=88)
+    return buf.getvalue()
+
+
+def _extract_ocr_text_local(img) -> str:
+    """Extract text locally using pytesseract or EasyOCR when cloud vision is unavailable."""
     try:
-        from PIL import ImageStat
-        width, height = img.size
-        aspect_ratio = width / height
-        if aspect_ratio > 1.3:
-            orientation = "Landscape Widescreen (16:9 Aspect)"
-        elif aspect_ratio < 0.77:
-            orientation = "Portrait Vertical (9:16 Aspect)"
-        else:
-            orientation = "Square (1:1 Aspect)"
+        import pytesseract
+        txt = pytesseract.image_to_string(img).strip()
+        if txt:
+            return txt
+    except Exception:
+        pass
+    try:
+        import easyocr
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=88)
+        reader = easyocr.Reader(['en'], gpu=False)
+        txt = "\n".join(reader.readtext(buf.getvalue(), detail=0)).strip()
+        if txt:
+            return txt
+    except Exception:
+        pass
+    return ""
 
-        stat = ImageStat.Stat(img)
-        r, g, b = stat.mean[:3]
-        brightness = (0.299*r + 0.587*g + 0.114*b)
 
-        if brightness < 55:
-            lighting = "Sleek Dark Mode / Atmospheric Low-Light Tone"
-        elif brightness > 185:
-            lighting = "High-Key Vibrant / Bright Daylight Ambiance"
-        else:
-            lighting = "Balanced Medium Contrast & Studio Lighting"
-
-        fmt = getattr(img, "format", "JPEG") or "JPEG"
-
-        dominant_colors = []
-        if r > g and r > b:
-            dominant_colors.append("Crimson / Warm Red Spectrum")
-        if g > r and g > b:
-            dominant_colors.append("Emerald Green Tones")
-        if b > r and b > g:
-            dominant_colors.append("Midnight Indigo / Cool Cyan Blues")
-        if abs(r-g) < 25 and abs(g-b) < 25:
-            if brightness < 80:
-                dominant_colors.append("Charcoal Black & Deep Gothic Shadows")
-            else:
-                dominant_colors.append("Clean White & Slate Grey Elements")
-
-        colors_str = ", ".join(dominant_colors) if dominant_colors else "Harmonized RGB Spectrum"
-
-        ocr_text = ""
-        try:
-            import pytesseract
-            ocr_text = pytesseract.image_to_string(img).strip()
-        except Exception:
-            pass
-
-        text_section = f"\n\n**Extracted Text & Symbols:**\n```\n{ocr_text}\n```" if ocr_text else ""
-
-        # Include real BLIP caption if we have one
-        ai_section = ""
+def generate_fallback_vision_report(img, user_prompt="", blip_caption=""):
+    """Generate a concise fallback report with OCR text when cloud vision is unreachable (avoiding filler)."""
+    if not img:
+        return "No image file was received. Please upload the image again."
+    try:
+        ocr_text = _extract_ocr_text_local(img)
+        parts = []
         if blip_caption:
-            ai_section = f"\n\n**🤖 AI Object & Scene Recognition:**\n- {blip_caption.capitalize()}."
-
-        report = (
-            f"✦ **Mikey Vision Analysis**{ai_section}\n\n"
-            f"**📐 Image Dimensions & Format:**\n"
-            f"- Resolution: {width}×{height} pixels ({orientation})\n"
-            f"- Format: {fmt}\n\n"
-            f"**🌅 Lighting & Ambiance:**\n"
-            f"- {lighting} (Luminance: {brightness:.1f}/255)\n\n"
-            f"**🎨 Color Palette:**\n"
-            f"- Dominant Tones: {colors_str}\n"
-            f"- RGB Profile: R={int(r)}, G={int(g)}, B={int(b)}"
-            f"{text_section}"
+            parts.append(f"**Image Summary:** {blip_caption.capitalize()}.")
+        if ocr_text:
+            parts.append(f"**Text Found in Image:**\n```\n{ocr_text}\n```")
+        if parts:
+            parts.append("*(Live AI vision is temporarily unavailable, so local text extraction was used.)*")
+            return "\n\n".join(parts)
+        return (
+            "I couldn't reach the live AI Vision service right now to inspect the objects/scene in this image. "
+            "Please check your internet connection or Gemini/Groq API key and try again."
         )
-
-        return report
-    except Exception as e:
-        return f"✦ **Visual Breakdown**: Image processed ({img.size[0]}x{img.size[1]}px)."
+    except Exception:
+        return "Live AI Vision could not inspect this image right now. Please try again."
 
 
 def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=None, image_url=None, is_doc_task=False, temperature: float = 0.5):
     loaded_img = None
     blip_caption = ""
+    img_jpeg_bytes = None
+    img_data_url = None
 
     if image_url:
         loaded_img = load_pil_image(image_url)
+        if loaded_img:
+            img_jpeg_bytes = _pil_to_jpeg_bytes(loaded_img)
+            img_data_url = "data:image/jpeg;base64," + base64.b64encode(img_jpeg_bytes).decode("utf-8")
         system_instruction += (
             "\n\nOperating Mode: Multimodal Vision Analyst. "
-            "You have been provided with a real image. NEVER state you cannot view images. "
-            "Describe everything visible: objects, people, colors, background, text, style, and mood."
+            "You have been provided with a real image. NEVER state you cannot view images and NEVER list raw pixel dimensions/RGB values unless explicitly asked. "
+            "Focus directly on the main subject, scene, objects, people, actions, and any readable text in the image."
         )
-
-
-    # ── Step 0: Bypass HuggingFace BLIP (Network Blocked) ──
-    if loaded_img and not gemini_enabled:
-        # HuggingFace is currently unreachable on this host (getaddrinfo failed).
-        # We will natively process the image using the multimodal API below instead.
-        blip_caption = ""
 
     # ── Step 1: Try Gemini first if enabled (best vision quality) ────────────────
     import backend.main
+    gemini_models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite']
     if backend.main.gemini_enabled and backend.main.gemini_client:
         try:
+            reply = ""
             if _use_new_genai:
-                # New google-genai SDK
                 if is_doc_task:
                     resp = None
-                    for m in ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']:
+                    for m in gemini_models:
                         try:
                             resp = backend.main.gemini_client.models.generate_content(
                                 model=m,
@@ -753,25 +730,20 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                             )
                             break
                         except Exception as e:
-                            if '503' in str(e) or '404' in str(e) or 'unavailable' in str(e).lower() or '429' in str(e):
+                            if any(code in str(e).lower() for code in ('503', '404', 'unavailable', '429', 'not found')):
                                 continue
                             raise
-                    if not resp:
-                        raise Exception('All Gemini models are experiencing high demand (503)')
-
-                    return resp.text
+                    if resp and resp.text:
+                        return resp.text
                 else:
                     parts = []
-                    if loaded_img:
-                        buf = BytesIO()
-                        loaded_img.save(buf, format="JPEG")
-                        buf.seek(0)
-                        parts.append(genai_types.Part.from_bytes(data=buf.read(), mime_type="image/jpeg"))
+                    if img_jpeg_bytes and genai_types:
+                        parts.append(genai_types.Part.from_bytes(data=img_jpeg_bytes, mime_type="image/jpeg"))
                     user_question = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages \
-                        else "Analyze and describe everything you see in this image in full detail."
+                        else "Explain the main details, subject, objects, and any readable text in this image clearly."
                     parts.append(user_question)
                     resp = None
-                    for m in ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']:
+                    for m in gemini_models:
                         try:
                             resp = backend.main.gemini_client.models.generate_content(
                                 model=m,
@@ -780,31 +752,26 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                             )
                             break
                         except Exception as e:
-                            if '503' in str(e) or '404' in str(e) or 'unavailable' in str(e).lower() or '429' in str(e):
+                            if any(code in str(e).lower() for code in ('503', '404', 'unavailable', '429', 'not found')):
                                 continue
                             raise
-                    if not resp:
-                        raise Exception('All Gemini models are experiencing high demand (503)')
-
-                    reply = resp.text
+                    if resp and resp.text:
+                        reply = resp.text
             else:
-                # Legacy google.generativeai SDK
                 genai = backend.main.gemini_client
-                # We will handle the fallback in the generate_content step below for legacy
                 if is_doc_task:
                     res = None
-                    for m in ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']:
+                    for m in gemini_models:
                         try:
                             model = genai.GenerativeModel(m, system_instruction=system_instruction)
                             res = model.generate_content(prompt_or_messages)
                             break
                         except Exception as e:
-                            if '503' in str(e) or '404' in str(e) or 'unavailable' in str(e).lower() or '429' in str(e):
+                            if any(code in str(e).lower() for code in ('503', '404', 'unavailable', '429', 'not found')):
                                 continue
                             raise
-                    if not res:
-                        raise Exception('All Gemini models are experiencing high demand (503)')
-                    return res.text
+                    if res and res.text:
+                        return res.text
                 else:
                     contents = []
                     if history:
@@ -819,35 +786,34 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                     if loaded_img:
                         user_parts.append(loaded_img)
                     user_question = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages \
-                        else "Analyze and describe everything you see in this image in full detail."
+                        else "Explain the main details, subject, objects, and any readable text in this image clearly."
                     user_parts.append(user_question)
                     contents.append({"role": "user", "parts": user_parts})
                     res = None
-                    for m in ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.5-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']:
+                    for m in gemini_models:
                         try:
                             model = genai.GenerativeModel(m, system_instruction=system_instruction)
                             res = model.generate_content(contents)
                             break
                         except Exception as e:
-                            if '503' in str(e) or '404' in str(e) or 'unavailable' in str(e).lower() or '429' in str(e):
+                            if any(code in str(e).lower() for code in ('503', '404', 'unavailable', '429', 'not found')):
                                 continue
                             raise
-                    if not res:
-                        raise Exception('All Gemini models are experiencing high demand (503)')
-                    reply = res.text
+                    if res and res.text:
+                        reply = res.text
+
             if reply and not any(phrase in reply.lower() for phrase in
                                  ["text-based mode", "cannot directly access",
                                   "unable to view", "cannot view"]):
                 return reply
         except Exception as gem_err:
-            print(f"Gemini error, falling back: {gem_err}")
-            return f"❌ Gemini Engine Error: {gem_err}"
+            print(f"Gemini error, falling back to Groq: {gem_err}")
 
-    # ── Step 2: Use multimodal custom proxy (Groq client) ───────────────────────────────────────────────
-    if groq_client:
-        try:
-            if is_doc_task:
-                res = groq_client.chat.completions.create(
+    # ── Step 2: Groq Vision / Text Fallback ────────────────────────────────────
+    if backend.main.groq_client:
+        if is_doc_task:
+            try:
+                res = backend.main.groq_client.chat.completions.create(
                     model="qwen/qwen3.8-27b",
                     messages=[
                         {"role": "system", "content": system_instruction},
@@ -856,9 +822,44 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                     max_tokens=1000,
                     temperature=0.4,
                 )
-
                 return res.choices[0].message.content
-            else:
+            except Exception as groq_err:
+                print(f"Groq API (Doc) error: {groq_err}")
+        elif img_data_url or image_url:
+            vision_src = img_data_url or image_url
+            user_msg = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages \
+                else "Describe what is in this image in clear detail, including the main subject, scene, and any visible text."
+            vision_messages = [
+                {"role": "system", "content": system_instruction},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_msg},
+                        {"type": "image_url", "image_url": {"url": vision_src}}
+                    ]
+                }
+            ]
+            refusal_phrases = [
+                "text-based mode", "cannot directly access", "unable to view",
+                "cannot view", "cannot process external images", "do not have the capability",
+                "i'm unable to access", "i cannot access", "as a text-based"
+            ]
+            for vision_model in ("meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"):
+                try:
+                    res = backend.main.groq_client.chat.completions.create(
+                        model=vision_model,
+                        messages=vision_messages,
+                        max_tokens=600,
+                        temperature=temperature,
+                    )
+                    reply = res.choices[0].message.content
+                    if reply and not any(phrase in reply.lower() for phrase in refusal_phrases):
+                        return reply
+                except Exception as groq_err:
+                    print(f"Groq Vision error ({vision_model}): {groq_err}")
+                    continue
+        else:
+            try:
                 messages = [{"role": "system", "content": system_instruction}]
                 if history:
                     for h in history[-4:]:
@@ -867,49 +868,20 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                                                ["text-based mode", "cannot directly access",
                                                 "do not have the capability", "unable to view", "groq api error"]):
                             messages.append({"role": h.get("role", "user"), "content": content})
-
-                user_msg = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages \
-                    else "Describe and analyze the image in detail."
-
-                model_to_use = "qwen/qwen3.8-27b"
-                if image_url:
-                    model_to_use = "qwen/qwen3.8-27b"
-                    messages.append({
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": user_msg},
-                            {"type": "image_url", "image_url": {"url": image_url}}
-                        ]
-                    })
-                else:
-                    messages.append({"role": "user", "content": user_msg})
-
-                res = groq_client.chat.completions.create(
-                    model=model_to_use,
+                user_msg = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages else "Hello"
+                messages.append({"role": "user", "content": user_msg})
+                res = backend.main.groq_client.chat.completions.create(
+                    model="qwen/qwen3.8-27b",
                     messages=messages,
                     max_tokens=500,
                     temperature=temperature,
                 )
-
-                reply = res.choices[0].message.content
-
-                # Refusal interceptor
-                refusal_phrases = [
-                    "text-based mode", "cannot directly access", "unable to view",
-                    "cannot view", "cannot process external images", "do not have the capability",
-                    "i'm unable to access", "i cannot access", "as a text-based"
-                ]
-                if not reply or any(phrase in reply.lower() for phrase in refusal_phrases):
-                    if loaded_img:
-                        return generate_fallback_vision_report(loaded_img, str(prompt_or_messages), blip_caption)
-                    return "Mikey is ready. Please type your message."
-                return reply
-        except Exception as groq_err:
-            print(f"Groq API (Vision fallback) error: {groq_err}")
-            if not loaded_img:
+                return res.choices[0].message.content or "Mikey is ready. Please type your message."
+            except Exception as groq_err:
+                print(f"Groq API error: {groq_err}")
                 return f"Groq API Error: {groq_err}"
 
-    # ── Step 3: BLIP + pixel fallback report ─────────────────────────────────────
+    # ── Step 3: Local OCR / Honest Vision Fallback ──────────────────────────────
     if loaded_img:
         return generate_fallback_vision_report(loaded_img, str(prompt_or_messages), blip_caption)
 
@@ -997,21 +969,45 @@ def ask_knowledge(request: Request, question: str = Form(...)):
         raise HTTPException(status_code=500, detail=f"Knowledge Ask Error: {str(e)}")
 
 @app.post("/analyze-documents")
-def analyze_documents(request: Request):
+async def analyze_documents(request: Request, doc_id: Optional[int] = None):
     try:
         user = get_current_user(request)
         if not user:
             raise HTTPException(status_code=401, detail="Not signed in")
 
-        docs = load_documents(user["id"])
-        if not docs:
-            raise HTTPException(status_code=404, detail="No uploaded documents found to analyze")
+        requested_doc_id = doc_id
+        if requested_doc_id is None:
+            try:
+                body = await request.json()
+                if isinstance(body, dict) and body.get("doc_id") is not None:
+                    requested_doc_id = int(body["doc_id"])
+            except Exception:
+                pass
 
-        context_text = build_context_text(docs, max_chars=2000)
-        prompt = f"Please provide a very brief, high-level overview (1-2 sentences max) of what these documents are about, and then ask the user what specific questions they have about the content. Do not provide a long, comprehensive summary of every section or paper.\n\nDocuments:\n{context_text}"
-        
-        analysis = call_ai_chat(prompt, system_instruction="You are a helpful and friendly tutor. Give a very brief overview of the provided documents and ask the user how you can help them navigate the specific details. Be conversational like ChatGPT or Claude.", is_doc_task=True)
-        return {"analysis": analysis}
+        target_doc = load_document_by_id(user["id"], requested_doc_id) if requested_doc_id is not None else None
+        if target_doc is None:
+            docs = load_documents(user["id"])
+            if not docs:
+                raise HTTPException(status_code=404, detail="No uploaded documents found to analyze")
+            target_doc = docs[0]
+
+        context_text = f"Document: {target_doc['filename']}\n{target_doc['content'][:7500]}"
+        prompt = (
+            f"Analyze ONLY the following document ({target_doc['filename']}). "
+            f"Provide a clear, concise overview (2-4 sentences) of what this specific document is about and its key details, "
+            f"then ask the user what specific questions they have about it.\n\nDocument Content:\n{context_text}"
+        )
+
+        analysis = call_ai_chat(
+            prompt,
+            system_instruction="You are a helpful and friendly document analyst. Summarize ONLY the provided document accurately without referencing any prior documents.",
+            is_doc_task=True,
+        )
+        return {
+            "analysis": analysis,
+            "filename": target_doc["filename"],
+            "doc_id": target_doc.get("id"),
+        }
     except HTTPException:
         raise
     except Exception as e:

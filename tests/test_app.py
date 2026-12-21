@@ -357,6 +357,68 @@ class MikeyAppTests(unittest.TestCase):
         empty_res = self.client.post('/weather', json={'city': '   '})
         self.assertEqual(empty_res.status_code, 400)
 
+    @patch('backend.routes.call_ai_chat')
+    def test_analyze_documents_uses_latest_or_selected_doc(self, mock_ai):
+        mock_ai.return_value = "Summary of selected certificate."
+        self.client.post('/signup', json={'username': 'multidoc', 'password': 'password123'})
+
+        up1 = self.client.post('/upload', files={'file': ('resume.txt', b'Old resume content for Naman Singh.', 'text/plain')})
+        self.assertEqual(up1.status_code, 200)
+        doc1_id = up1.json()['doc_id']
+
+        up2 = self.client.post('/upload', files={'file': ('certificate.txt', b'Certificate of Participation awarded to Ganesh.', 'text/plain')})
+        self.assertEqual(up2.status_code, 200)
+        doc2_id = up2.json()['doc_id']
+        self.assertNotEqual(doc1_id, doc2_id)
+
+        # Default /analyze-documents should analyze ONLY the newest upload (certificate.txt), not resume.txt
+        an_latest = self.client.post('/analyze-documents')
+        self.assertEqual(an_latest.status_code, 200)
+        self.assertEqual(an_latest.json()['filename'], 'certificate.txt')
+        prompt_latest = mock_ai.call_args.args[0]
+        self.assertIn('Certificate of Participation', prompt_latest)
+        self.assertNotIn('Naman Singh', prompt_latest)
+
+        # Passing explicit doc_id analyzes that specific document
+        an_first = self.client.post('/analyze-documents', json={'doc_id': doc1_id})
+        self.assertEqual(an_first.status_code, 200)
+        self.assertEqual(an_first.json()['filename'], 'resume.txt')
+
+    def test_image_vision_groq_base64_and_clean_fallback(self):
+        import backend.routes as routes
+        from PIL import Image
+        import io
+
+        img = Image.new('RGB', (64, 64), color=(20, 120, 200))
+        buf = io.BytesIO()
+        img.save(buf, format='JPEG')
+        up = self.client.post('/upload-chat-image', files={'file': ('sample.jpg', buf.getvalue(), 'image/jpeg')})
+        self.assertEqual(up.status_code, 200)
+        img_url = up.json()['url']
+
+        # Verify /uploads static mount serves uploaded images directly
+        served = self.client.get(img_url)
+        self.assertEqual(served.status_code, 200)
+
+        # When Gemini is disabled, call_ai_chat converts /uploads/... into data:image/jpeg;base64 and calls Groq vision model
+        mock_groq = MagicMock()
+        mock_choice = MagicMock()
+        mock_choice.message.content = "A blue square test image."
+        mock_groq.chat.completions.create.return_value = MagicMock(choices=[mock_choice])
+
+        with patch('backend.main.gemini_enabled', False), patch('backend.main.groq_client', mock_groq):
+            reply = routes.call_ai_chat("What is in this image?", image_url=img_url)
+
+        self.assertEqual(reply, "A blue square test image.")
+        call_kwargs = mock_groq.chat.completions.create.call_args.kwargs
+        self.assertEqual(call_kwargs['model'], 'meta-llama/llama-4-scout-17b-16e-instruct')
+        sent_img = call_kwargs['messages'][1]['content'][1]['image_url']['url']
+        self.assertTrue(sent_img.startswith('data:image/jpeg;base64,'))
+
+        uploaded_path = os.path.join(routes.UPLOAD_DIR, img_url.split('/')[-1])
+        if os.path.exists(uploaded_path):
+            os.remove(uploaded_path)
+
 
 if __name__ == '__main__':
     unittest.main()

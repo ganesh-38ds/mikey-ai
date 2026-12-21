@@ -2399,6 +2399,9 @@ async function loadAdminStats() {
   }
 }
 
+let activeDocId = null;
+let isUploadingDoc = false;
+
 async function listUserDocuments() {
   try {
     const res = await fetch('/documents');
@@ -2407,14 +2410,18 @@ async function listUserDocuments() {
     const list = document.getElementById('documentList');
     if (!list) return;
     if (!data.documents || !data.documents.length) {
+      activeDocId = null;
       list.innerHTML = '<div style="color:var(--text-muted); font-size:0.85rem;">No documents uploaded.</div>';
       return;
     }
+    if (!activeDocId || !data.documents.some(d => d.id === activeDocId)) {
+      activeDocId = data.documents[0].id;
+    }
     list.innerHTML = data.documents.map(d => `
-      <div style="background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.05); border-radius:10px; padding:8px 12px; display:flex; justify-content:space-between; align-items:center;">
-        <div style="overflow:hidden; flex:1;">
+      <div style="background:rgba(255,255,255,${d.id === activeDocId ? '0.07' : '0.02'}); border:1px solid ${d.id === activeDocId ? 'var(--accent-primary)' : 'rgba(255,255,255,0.05)'}; border-radius:10px; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+        <div style="overflow:hidden; flex:1; cursor:pointer;" onclick="activeDocId=${d.id}; analyzeDocument(${d.id});" title="Click to analyze ${d.filename}">
           <div style="color:var(--text-main); font-size:0.85rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">📄 ${d.filename}</div>
-          <div style="color:var(--text-muted); font-size:0.75rem;">${d.char_count} chars</div>
+          <div style="color:var(--text-muted); font-size:0.75rem;">${d.char_count} chars${d.id === activeDocId ? ' • Active' : ''}</div>
         </div>
         <button onclick="deleteUserDocument(${d.id})" style="background:transparent; border:none; color:var(--text-muted); cursor:pointer; font-size:0.85rem; padding:4px;" title="Delete Document">🗑️</button>
       </div>
@@ -2441,6 +2448,16 @@ async function uploadDocument() {
   const fileInput = document.getElementById('docUpload');
   const file = fileInput.files[0];
   if (!file) return;
+
+  const output = document.getElementById('knowledgeOutput');
+  const analyzeBtn = document.getElementById('analyzeDocsBtn');
+  isUploadingDoc = true;
+  if (output) {
+    output.textContent = `Uploading & reading ${file.name}...`;
+    output.style.color = 'var(--text-muted)';
+  }
+  if (analyzeBtn) analyzeBtn.disabled = true;
+
   const formData = new FormData();
   formData.append('file', file);
   try {
@@ -2449,43 +2466,66 @@ async function uploadDocument() {
     let data;
     try { data = JSON.parse(text); } catch(err) { data = { detail: text || "Server Error" }; }
     if (res.ok) {
-      document.getElementById('knowledgeOutput').textContent = data.message || 'Upload complete.';
-      document.getElementById('knowledgeOutput').style.color = '#34d399';
-      fileInput.value = '';
-      listUserDocuments();
+      if (data.doc_id) activeDocId = data.doc_id;
+      if (output) {
+        output.textContent = data.message || `Uploaded ${file.name}.`;
+        output.style.color = '#34d399';
+      }
+      await listUserDocuments();
       loadAdminStats();
       if (!currentThreadId) newChat();
-      appendMsg('bot', `Document uploaded successfully. Type /analyze to analyze it.`, '✦');
-      chatHistory.push({ role: 'assistant', content: `Document uploaded successfully. Type /analyze to analyze it.` });
+      appendMsg('bot', `Uploaded **${data.filename || file.name}** successfully. Click **Analyze Documents** or type \`/analyze\` to analyze it.`, '✦');
+      chatHistory.push({ role: 'assistant', content: `Uploaded ${data.filename || file.name} successfully.` });
       saveCurrentThread();
     } else {
-      document.getElementById('knowledgeOutput').textContent = data.detail || 'Upload failed.';
-      document.getElementById('knowledgeOutput').style.color = '#ef4444';
+      const errDetail = res.status === 401
+        ? 'Please sign in first to upload documents.'
+        : (data.detail || 'Upload failed.');
+      if (output) {
+        output.textContent = errDetail;
+        output.style.color = '#ef4444';
+      }
       if (!currentThreadId) newChat();
-      appendMsg('bot', `Document upload failed: ${data.detail || 'Upload failed.'}`, '✦');
-      chatHistory.push({ role: 'assistant', content: `Document upload failed: ${data.detail || 'Upload failed.'}` });
+      appendMsg('bot', `Document upload failed: ${errDetail}`, '✦');
+      chatHistory.push({ role: 'assistant', content: `Document upload failed: ${errDetail}` });
       saveCurrentThread();
     }
   } catch (e) {
-    document.getElementById('knowledgeOutput').textContent = 'Network error during upload.';
-    document.getElementById('knowledgeOutput').style.color = '#ef4444';
+    if (output) {
+      output.textContent = 'Network error during upload.';
+      output.style.color = '#ef4444';
+    }
     if (!currentThreadId) newChat();
     appendMsg('bot', `Document upload failed.`, '✦');
     chatHistory.push({ role: 'assistant', content: `Document upload failed.` });
     saveCurrentThread();
+  } finally {
+    isUploadingDoc = false;
+    if (fileInput) fileInput.value = '';
+    if (analyzeBtn) analyzeBtn.disabled = false;
   }
 }
 
-async function analyzeDocument() {
+async function analyzeDocument(targetDocId = null) {
+  if (isUploadingDoc) {
+    showFeedbackToast('Please wait for document upload to finish...');
+    return;
+  }
   const output = document.getElementById('knowledgeOutput');
-  output.textContent = 'Analyzing documents... Please wait.';
+  output.textContent = 'Analyzing document... Please wait.';
   output.style.color = 'var(--text-muted)';
   
   if (!currentThreadId) newChat();
   const tId = appendTyping();
+
+  const docIdToAnalyze = targetDocId || activeDocId;
   
   try {
-    const res = await fetch('/analyze-documents', { method: 'POST' });
+    const res = await fetch('/analyze-documents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(docIdToAnalyze ? { doc_id: docIdToAnalyze } : {})
+    });
     const text = await res.text();
     let data;
     try { data = JSON.parse(text); } catch(err) { data = { detail: text || "Server Error" }; }
@@ -2493,15 +2533,18 @@ async function analyzeDocument() {
     document.getElementById(tId)?.remove();
     
     if (res.ok) {
-      output.textContent = 'Analysis complete. Results sent to chat.';
+      if (data.doc_id) activeDocId = data.doc_id;
+      const docLabel = data.filename ? ` (${data.filename})` : '';
+      output.textContent = `Analysis complete${docLabel}.`;
       output.style.color = '#34d399';
       
-      const analysisText = `**Document Analysis:**\n\n${data.analysis}`;
+      const analysisText = `**Document Analysis${docLabel}:**\n\n${data.analysis}`;
       
       if (!currentThreadId) newChat();
       appendMsg('bot', analysisText, '✦');
       chatHistory.push({ role: 'assistant', content: analysisText });
       saveCurrentThread();
+      listUserDocuments();
       
       // Optionally speak the first part of it
       if (document.getElementById('ttsToggle')?.checked) {
@@ -2512,6 +2555,7 @@ async function analyzeDocument() {
       output.style.color = '#ef4444';
     }
   } catch (e) {
+    document.getElementById(tId)?.remove();
     output.textContent = 'Error: ' + (e.message || 'Unknown network error');
     output.style.color = '#ef4444';
     console.error(e);

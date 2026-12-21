@@ -414,6 +414,95 @@ def get_reminders(user_id: int):
     return rows
 
 
+def _ocr_image_bytes_fallback(img_bytes: bytes) -> str:
+    """Extract readable text from an image using cloud vision first, then local OCR."""
+    try:
+        from PIL import Image
+        from io import BytesIO
+        import base64
+        import backend.main as _bm
+
+        img = Image.open(BytesIO(img_bytes)).convert("RGB")
+        img.thumbnail((1400, 1400))
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=88)
+        jpeg_bytes = buf.getvalue()
+
+        # 1. Gemini Vision OCR if enabled
+        if _bm.gemini_enabled and _bm.gemini_client:
+            try:
+                if _bm._use_new_genai and _bm.genai_types:
+                    part = _bm.genai_types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
+                    for m in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                        try:
+                            resp = _bm.gemini_client.models.generate_content(
+                                model=m,
+                                contents=[part, "Extract all text and key details from this document page accurately."],
+                            )
+                            if resp and resp.text and resp.text.strip():
+                                return resp.text.strip()
+                        except Exception:
+                            continue
+                else:
+                    for m in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                        try:
+                            model = _bm.gemini_client.GenerativeModel(m)
+                            resp = model.generate_content([img, "Extract all text and key details from this document page accurately."])
+                            if resp and resp.text and resp.text.strip():
+                                return resp.text.strip()
+                        except Exception:
+                            continue
+            except Exception as gem_e:
+                print(f"PDF Gemini Vision OCR skipped: {gem_e}")
+
+        # 2. Groq Vision OCR fallback
+        if _bm.groq_client:
+            b64 = base64.b64encode(jpeg_bytes).decode("utf-8")
+            data_url = f"data:image/jpeg;base64,{b64}"
+            for vm in ("meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"):
+                try:
+                    res = _bm.groq_client.chat.completions.create(
+                        model=vm,
+                        messages=[{
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "Extract all readable text, names, dates, and key details from this document page accurately."},
+                                {"type": "image_url", "image_url": {"url": data_url}},
+                            ],
+                        }],
+                        max_tokens=700,
+                        temperature=0.2,
+                    )
+                    txt = (res.choices[0].message.content or "").strip()
+                    if txt:
+                        return txt
+                except Exception:
+                    continue
+    except Exception as vis_err:
+        print(f"PDF cloud OCR fallback error: {vis_err}")
+
+    # 3. Local OCR fallback (pytesseract -> easyocr)
+    try:
+        from PIL import Image
+        from io import BytesIO
+        import pytesseract
+        txt = pytesseract.image_to_string(Image.open(BytesIO(img_bytes))).strip()
+        if txt:
+            return txt
+    except Exception:
+        pass
+    try:
+        import easyocr
+        ocr_reader = easyocr.Reader(['en'], gpu=False)
+        result = ocr_reader.readtext(img_bytes, detail=0)
+        txt = "\n".join(result).strip()
+        if txt:
+            return txt
+    except Exception as e:
+        print(f"Local EasyOCR fallback error: {e}")
+    return ""
+
+
 def extract_text_from_file(file_path: str, filename: str) -> str:
     lower = filename.lower()
     if lower.endswith('.pdf'):
@@ -422,33 +511,35 @@ def extract_text_from_file(file_path: str, filename: str) -> str:
         reader = PdfReader(file_path)
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
         if not text.strip():
-            # OCR Fallback
+            extracted_pages = []
+            # Try rendering pages via PyMuPDF first
             try:
-                print("[DEBUG] Entering OCR Fallback...")
                 import pymupdf as fitz
-                print("[DEBUG] Successfully imported pymupdf")
-                import easyocr
-                print("[DEBUG] Successfully imported easyocr")
-                ocr_text = ""
                 doc = fitz.open(file_path)
-                print(f"[DEBUG] Opened PDF for OCR: {file_path}, pages: {len(doc)}")
-                ocr_reader = easyocr.Reader(['en'], gpu=False)
-                print("[DEBUG] Initialized EasyOCR Reader")
                 for i, page in enumerate(doc):
-                    print(f"[DEBUG] Processing page {i+1}...")
-                    pix = page.get_pixmap()
-                    img_bytes = pix.tobytes('png')
-                    result = ocr_reader.readtext(img_bytes, detail=0)
-                    print(f"[DEBUG] Page {i+1} OCR result: {result}")
-                    ocr_text += "\n".join(result) + "\n"
-                if ocr_text.strip():
-                    print("[DEBUG] OCR Fallback SUCCESS, text length:", len(ocr_text.strip()))
-                    return ocr_text.strip()
+                    if i >= 3:
+                        break
+                    pix = page.get_pixmap(dpi=150)
+                    page_txt = _ocr_image_bytes_fallback(pix.tobytes('png'))
+                    if page_txt:
+                        extracted_pages.append(page_txt)
             except Exception as e:
-                import traceback
-                traceback.print_exc()
-                print("OCR Fallback Error:", e)
-            return "[SCANNED DOCUMENT / IMAGE-ONLY PDF: No embedded text found. Please set a Gemini Vision key in the UI to allow image-based OCR.]"
+                print(f"PyMuPDF PDF image render skipped: {e}")
+
+            # Fallback to pypdf embedded images if PyMuPDF unavailable or returned empty
+            if not extracted_pages:
+                try:
+                    for i, page in enumerate(reader.pages[:3]):
+                        for img_obj in getattr(page, "images", []):
+                            page_txt = _ocr_image_bytes_fallback(img_obj.data)
+                            if page_txt:
+                                extracted_pages.append(page_txt)
+                except Exception as e:
+                    print(f"pypdf embedded image OCR skipped: {e}")
+
+            if extracted_pages:
+                return "\n\n".join(extracted_pages).strip()
+            return "[SCANNED DOCUMENT / IMAGE-ONLY PDF: Could not extract readable text automatically.]"
         return text
     if lower.endswith('.docx'):
         if Document is None:
@@ -463,23 +554,42 @@ def extract_text_from_file(file_path: str, filename: str) -> str:
 
 def store_document(user_id: int, filename: str, content: str):
     conn = get_db_connection()
-    sql = sql_query("INSERT INTO knowledge_documents (user_id, filename, content) VALUES (?, ?, ?)")
-    db_execute(conn, sql, (user_id, filename, content))
+    doc_id = None
+    if DATABASE_URL:
+        sql = sql_query("INSERT INTO knowledge_documents (user_id, filename, content) VALUES (?, ?, ?) RETURNING id")
+        cursor = db_execute(conn, sql, (user_id, filename, content))
+        row = cursor.fetchone()
+        doc_id = row["id"] if row and "id" in row else None
+    else:
+        sql = sql_query("INSERT INTO knowledge_documents (user_id, filename, content) VALUES (?, ?, ?)")
+        cursor = db_execute(conn, sql, (user_id, filename, content))
+        doc_id = cursor.lastrowid
     conn.commit()
     conn.close()
+    return doc_id
 
 
 def load_documents(user_id: int):
     conn = get_db_connection()
-    sql = sql_query("SELECT filename, content FROM knowledge_documents WHERE user_id = ? ORDER BY created_at DESC")
+    sql = sql_query("SELECT id, filename, content FROM knowledge_documents WHERE user_id = ? ORDER BY created_at DESC, id DESC")
     rows = db_execute(conn, sql, (user_id,)).fetchall()
     conn.close()
-    return [{"filename": row["filename"], "content": row["content"]} for row in rows]
+    return [{"id": row["id"], "filename": row["filename"], "content": row["content"]} for row in rows]
+
+
+def load_document_by_id(user_id: int, doc_id: int):
+    conn = get_db_connection()
+    sql = sql_query("SELECT id, filename, content FROM knowledge_documents WHERE id = ? AND user_id = ?")
+    row = db_execute(conn, sql, (doc_id, user_id)).fetchone()
+    conn.close()
+    if row:
+        return {"id": row["id"], "filename": row["filename"], "content": row["content"]}
+    return None
 
 
 def load_documents_meta(user_id: int):
     conn = get_db_connection()
-    sql = sql_query("SELECT id, filename, LENGTH(content) AS char_count, created_at FROM knowledge_documents WHERE user_id = ? ORDER BY created_at DESC")
+    sql = sql_query("SELECT id, filename, LENGTH(content) AS char_count, created_at FROM knowledge_documents WHERE user_id = ? ORDER BY created_at DESC, id DESC")
     rows = db_execute(conn, sql, (user_id,)).fetchall()
     conn.close()
     return [{"id": row["id"], "filename": row["filename"], "char_count": row["char_count"], "created_at": str(row["created_at"])} for row in rows]
