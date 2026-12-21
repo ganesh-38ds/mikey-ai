@@ -148,6 +148,22 @@ function setLang(lang, persist = true) {
   }
 }
 
+function handleGeneratedImgError(imgEl) {
+  const wrap = imgEl.closest('.generated-img-wrap');
+  const src = imgEl.getAttribute('src') || '';
+  if (!wrap) return;
+  const note = document.createElement('div');
+  note.className = 'generated-img-fallback';
+  note.textContent = 'Free image generator is temporarily busy — ';
+  const link = document.createElement('a');
+  link.href = src;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = 'Open / Retry Image';
+  note.appendChild(link);
+  wrap.replaceChildren(note);
+}
+
 function formatMarkdown(text) {
   if (!text) return '';
   if (typeof marked !== 'undefined') {
@@ -158,6 +174,13 @@ function formatMarkdown(text) {
     });
     // Wrap table in scrollable container
     html = html.replace(/<table[\s\S]*?<\/table>/g, '<div style="max-width: 100%; overflow-x: auto;">$&</div>');
+    // Style generated images and download pills inside chat bubbles
+    html = html.replace(/<img([^>]*)src="([^"]+)"([^>]*)>/gi, function(match, pre, src, post) {
+      return `<div class="generated-img-wrap"><img${pre}src="${src}"${post} class="generated-chat-img" loading="lazy" onerror="handleGeneratedImgError(this)" /></div>`;
+    });
+    html = html.replace(/<a([^>]*)href="([^"]+)"([^>]*)>\s*Download Image\s*<\/a>/gi,
+      '<a$1href="$2"$3 download="mikey-image.jpg" target="_blank" rel="noopener noreferrer" class="download-img-btn">⬇ Download Image</a>'
+    );
     // Format Sources section into modern cards
     html = html.replace(/<p><strong>Sources:<\/strong><\/p>\s*<ul>([\s\S]*?)<\/ul>/gi, function(match, items) {
       const pills = items.replace(/<li>([\s\S]*?)<\/li>/gi, '<div class="source-pill">$1</div>');
@@ -1144,6 +1167,8 @@ function cleanTextForSpeech(text) {
   return text
     .replace(/\*\*Sources:\*\*[\s\S]*$/i, '')
     .replace(/🌐\s*Verified Real[- ]Time Web Sources[\s\S]*$/i, '')
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+    .replace(/\[Download Image\]\([^)]+\)/gi, '')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\|[ \-\:]+\|/g, ' ')

@@ -2,6 +2,7 @@ import asyncio
 import os
 import json
 import base64
+import random
 import time
 from datetime import datetime
 from io import BytesIO
@@ -555,6 +556,7 @@ import re
 def strip_markdown_for_tts(text: str) -> str:
     if not text:
         return ""
+    text = re.sub(r'!\[[^\]]*\]\([^)]+\)', '', text)
     text = re.sub(r'https?://\S+', '', text)
     text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
     text = re.sub(r'[*_~`#]', '', text)
@@ -1295,6 +1297,152 @@ def _has_any_term(msg_lower: str, terms: list[str]) -> bool:
     return False
 
 
+def extract_image_gen_intent(msg: str) -> Optional[dict]:
+    """Detect free image-generation requests or capability questions across EN, TE, and Tenglish."""
+    if not msg:
+        return None
+    raw = msg.strip()
+    lower = raw.lower()
+
+    slash_m = re.match(r'^/(?:imagine|draw|img)\s*(.*)$', raw, re.I)
+    if slash_m:
+        p = slash_m.group(1).strip()
+        return {"intent": "IMAGE_GENERATION" if p else "IMAGE_CAPABILITY", "prompt": p}
+
+    # Do not intercept coding or technical how-to questions
+    if re.search(r'\b(?:how\s+to|how\s+do|python|javascript|html|css|react|api|code|script|library)\b', lower):
+        return None
+
+    en_m = re.match(
+        r'^(?:(?:hey|hi|hello)\s+)?(?:mikey[,\s]+)?'
+        r'(?:please\s+|plz\s+|can\s+(?:you|u)\s+|could\s+(?:you|u)\s+|will\s+you\s+|would\s+you\s+|do\s+you\s+|are\s+(?:you|u)\s+able\s+to\s+)*'
+        r'(?:generate|create|draw|paint|sketch|render|illustrate|design|make)\s+'
+        r'(?:me\s+)?(?:an?\s+)?(?:free\s+|ai\s+)*'
+        r'(?:images?|pictures?|photos?|pics?|art|artwork|illustrations?|portraits?|logos?|wallpapers?|posters?|avatars?|cartoons?)'
+        r'(?:\s+(?:of|for|about|showing|with|:|-)\s*(.*)|\s+(.*))?\s*[?!.]*$',
+        raw,
+        re.I,
+    )
+    if en_m:
+        prompt_part = (en_m.group(1) or en_m.group(2) or "").strip(" ?!.,:")
+    else:
+        te_m = re.search(
+            r'(?:oka\s+)?(?:image|photo|pic|picture|bomma)\s+(?:generate|create|make|draw|geeyi|cheyyi|chey|cheyi|chestava)\s*(.*)$',
+            raw,
+            re.I,
+        )
+        te_after = te_m.group(1).strip(" ?!.,:") if te_m else ""
+        if te_after:
+            prompt_part = te_after
+        else:
+            te_prefix = re.match(
+                r'^(?:oka\s+)?(.+?)\s+(?:image|photo|pic|picture|bomma)\s+(?:generate|create|make|draw|geeyi|cheyyi|chey|cheyi|chestava)\b.*$',
+                raw,
+                re.I,
+            )
+            if not te_m and not te_prefix:
+                return None
+            prompt_part = (te_prefix.group(1) if te_prefix else "").strip(" ?!.,:")
+
+    prompt_part = re.sub(r'^(?:of|for|about|showing|with|me|oka|nuvvu|nv)\s+', '', prompt_part, flags=re.I).strip(" ?!.,:")
+    prompt_part = re.sub(r'\s+(?:please|plz|bro|mikey|for free|free)\s*$', '', prompt_part, flags=re.I).strip(" ?!.,:")
+
+    generic_fillers = {"", "it", "one", "something", "anything", "this", "that", "image", "images", "picture", "pictures", "photo", "photos", "pic", "pics", "nuvvu", "nv"}
+    if prompt_part.lower() in generic_fillers:
+        return {"intent": "IMAGE_CAPABILITY", "prompt": ""}
+
+    return {"intent": "IMAGE_GENERATION", "prompt": prompt_part}
+
+
+def _refine_image_prompt(raw_prompt: str) -> str:
+    """Translate Tenglish/Telugu or refine short prompts into a descriptive English image prompt via Groq."""
+    clean = (raw_prompt or "").strip()
+    if not clean:
+        return "creative digital artwork"
+    import backend.main
+    if backend.main.groq_client:
+        try:
+            res = backend.main.groq_client.chat.completions.create(
+                model="qwen/qwen3.8-27b",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Convert the user's request into one concise, vivid English text-to-image prompt "
+                            "(under 25 words). If it is in Telugu or Tenglish (Telugu in English letters), translate "
+                            "the scene faithfully into English. Reply with ONLY the prompt text, no quotes."
+                        ),
+                    },
+                    {"role": "user", "content": clean},
+                ],
+                max_tokens=80,
+                temperature=0.3,
+            )
+            refined = (res.choices[0].message.content or "").strip().strip('"\'`')
+            if refined and len(refined) >= 3:
+                return refined
+        except Exception as err:
+            print(f"Image prompt refine skipped: {err}")
+    return clean
+
+
+def generate_free_image(user_prompt: str) -> tuple[str, str]:
+    """Generate a 100% free AI image via Pollinations.ai and cache locally in UPLOAD_DIR when reachable."""
+    refined = _refine_image_prompt(user_prompt)
+    seed = random.randint(1, 9999999)
+    encoded = urllib.parse.quote(refined, safe="")
+    pollinations_url = f"https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true&seed={seed}"
+
+    if httpx:
+        try:
+            with httpx.Client(timeout=22.0, follow_redirects=True) as client:
+                r = client.get(pollinations_url, headers={"User-Agent": "Mozilla/5.0 MikeyAI/1.0"})
+            ctype = (r.headers.get("content-type") or "").lower()
+            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) >= 2000:
+                ext = "png" if "png" in ctype else ("webp" if "webp" in ctype else "jpg")
+                fname = f"gen_{uuid.uuid4().hex}.{ext}"
+                fpath = os.path.join(UPLOAD_DIR, fname)
+                with open(fpath, "wb") as fh:
+                    fh.write(r.content)
+                return f"/uploads/{fname}", refined
+        except Exception as err:
+            print(f"Pollinations server fetch fallback to direct URL: {err}")
+
+    # Fallback directly to keyless Pollinations URL so user's browser can load it from their IP
+    return pollinations_url, refined
+
+
+def build_image_generation_reply(prompt: str, effective_lang: str, intent: str) -> tuple[str, Optional[str]]:
+    """Build localized response markdown for free image capability or generated image output."""
+    if intent == "IMAGE_CAPABILITY":
+        if effective_lang == "tenglish":
+            msg = (
+                "Avunu! Nenu **100% free AI images** generate cheyyagalanu — elanti cost ledu.\n\n"
+                "Meeku kavalsina image gurinchi direct ga adagandi, example: `Generate an image of a futuristic Hyderabad skyline at sunset` "
+                "leda `oka cute robot bomma geeyi`."
+            )
+        elif effective_lang == "te":
+            msg = (
+                "అవును! నేను **100% ఉచితంగా AI చిత్రాలను** తయారు చేయగలను.\n\n"
+                "మీకు కావాల్సిన చిత్రాన్ని వివరించండి — ఉదాహరణకు: `Generate an image of a futuristic Hyderabad skyline at sunset`."
+            )
+        else:
+            msg = (
+                "Yes! I can generate **100% free AI images** for you.\n\n"
+                "Just describe what you want to see — for example: `Generate an image of a futuristic city at sunset` or `/imagine cute blue robot`."
+            )
+        return msg, None
+
+    img_url, refined = generate_free_image(prompt)
+    if effective_lang == "tenglish":
+        header = f"Mee image ready ayyindi!\n\n![Generated Image]({img_url})\n\n[Download Image]({img_url})\n\n**Prompt:** {refined}"
+    elif effective_lang == "te":
+        header = f"మీ చిత్రం సిద్ధంగా ఉంది!\n\n![Generated Image]({img_url})\n\n[Download Image]({img_url})\n\n**Prompt:** {refined}"
+    else:
+        header = f"Here is your generated image:\n\n![Generated Image]({img_url})\n\n[Download Image]({img_url})\n\n**Prompt:** {refined}"
+    return header, img_url
+
+
 def universal_intent_router(msg: str):
     """Categorizes the user request, detects language, and selects appropriate real-time data pipeline."""
     if not msg:
@@ -1315,6 +1463,17 @@ def universal_intent_router(msg: str):
         city_match = re.search(r'(?:in|for|at|around)\s+([a-zA-Z\s]+)', msg_lower)
         city = city_match.group(1).strip() if city_match else msg.strip()
         return {"intent": "WEATHER", "language": lang, "requires_live_data": True, "category": "weather", "query": city}
+
+    # 2b. Free Image Generation Detection
+    img_gen = extract_image_gen_intent(msg)
+    if img_gen:
+        return {
+            "intent": img_gen["intent"],
+            "language": lang,
+            "requires_live_data": False,
+            "category": "image_generation",
+            "query": img_gen["prompt"],
+        }
 
     # 3. Explicit Time, Current, & Recency Indicators
     time_terms = [
@@ -1784,11 +1943,20 @@ def chat(req: ChatRequest, request: Request):
         lang = intent_info["language"]
         effective_lang = resolve_effective_lang(req.lang, req.message, lang)
         req_live = intent_info["requires_live_data"]
+        req_id = f"req_{int(time.time()*1000)}"
+
+        if not req.image_url and intent in ("IMAGE_CAPABILITY", "IMAGE_GENERATION"):
+            reply, gen_url = build_image_generation_reply(intent_info.get("query", ""), effective_lang, intent)
+            if user and req.thread_id:
+                save_chat_message(user["id"], req.thread_id, "user", req.message, req.image_url)
+                save_chat_message(user["id"], req.thread_id, "assistant", reply, gen_url)
+                log_event(user["id"], "image_generation", req.message[:1024] if req.message else "image")
+            log_api_usage(user["id"] if user else None, "/chat", int(time.time() * 1000) - start_ms, True)
+            return {"reply": reply, "request_id": req_id}
 
         system = build_base_system_prompt(req, user, effective_lang)
 
         # ── UNIVERSAL INTENT ROUTER & PIPELINE INJECTION ──
-        req_id = f"req_{int(time.time()*1000)}"
         
         print(f"\n[DEBUG] BACKEND CHAT REQUEST")
         print(f"[DEBUG] REQUEST ID: {req_id}")
@@ -1916,8 +2084,16 @@ async def stream_chat(req: ChatRequest, request: Request):
     async def event_generator():
         full_reply = ""
         try:
+            if not req.image_url and intent in ("IMAGE_CAPABILITY", "IMAGE_GENERATION"):
+                full_reply, _ = await asyncio.to_thread(
+                    build_image_generation_reply,
+                    intent_info.get("query", ""),
+                    effective_lang,
+                    intent,
+                )
+                yield full_reply
             # Fallback to non-streaming multimodal if image is attached
-            if req.image_url or (req.image_ocr_text and req.image_ocr_text.strip()):
+            elif req.image_url or (req.image_ocr_text and req.image_ocr_text.strip()):
                 full_reply = await asyncio.to_thread(
                     call_ai_chat,
                     req.message,

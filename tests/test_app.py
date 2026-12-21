@@ -496,6 +496,64 @@ class MikeyAppTests(unittest.TestCase):
         if os.path.exists(uploaded_path):
             os.remove(uploaded_path)
 
+    def test_free_image_generation_intent_and_fallback(self):
+        import backend.routes as routes
+        from PIL import Image
+        import io
+
+        self.assertEqual(routes.extract_image_gen_intent("can you generate images")["intent"], "IMAGE_CAPABILITY")
+        self.assertEqual(routes.extract_image_gen_intent("generate an image of cute blue robot")["prompt"], "cute blue robot")
+        self.assertEqual(routes.extract_image_gen_intent("oka lion bomma geeyi")["intent"], "IMAGE_GENERATION")
+        self.assertIsNone(routes.extract_image_gen_intent("how to generate images in python"))
+
+        # Capability reply over /stream_chat
+        cap_resp = self.client.post('/stream_chat', json={'message': 'can you generate images', 'lang': 'en', 'history': []})
+        self.assertEqual(cap_resp.status_code, 200)
+        self.assertIn("100% free AI images", cap_resp.text)
+
+        # Successful image fetch saved locally to /uploads/gen_*.jpg
+        img = Image.new('RGB', (128, 128), color=(30, 120, 220))
+        buf = io.BytesIO()
+        img.save(buf, format='JPEG', quality=95)
+        fake_bytes = buf.getvalue() + (b'\x00' * 2500)
+
+        mock_http_client = MagicMock()
+        mock_http_client.__enter__.return_value.get.return_value = MagicMock(
+            status_code=200,
+            headers={"content-type": "image/jpeg"},
+            content=fake_bytes,
+        )
+
+        with patch('backend.routes._refine_image_prompt', return_value="cute blue robot"), \
+             patch('backend.routes.httpx.Client', return_value=mock_http_client):
+            gen_resp = self.client.post('/chat', json={'message': 'generate an image of cute blue robot', 'lang': 'en', 'history': []})
+
+        self.assertEqual(gen_resp.status_code, 200)
+        reply_text = gen_resp.json()['reply']
+        self.assertIn("![Generated Image](/uploads/gen_", reply_text)
+        self.assertIn("[Download Image](/uploads/gen_", reply_text)
+
+        # Clean up saved test image
+        import re as _re
+        m = _re.search(r'/uploads/(gen_[^\)]+)', reply_text)
+        if m:
+            saved_p = os.path.join(routes.UPLOAD_DIR, m.group(1))
+            if os.path.exists(saved_p):
+                os.remove(saved_p)
+
+        # If server-side Pollinations fetch hits 429, fall back to direct keyless Pollinations URL for browser loading
+        mock_429_client = MagicMock()
+        mock_429_client.__enter__.return_value.get.return_value = MagicMock(
+            status_code=429,
+            headers={"content-type": "text/plain"},
+            content=b"rate limited",
+        )
+        with patch('backend.routes._refine_image_prompt', return_value="sunset beach"), \
+             patch('backend.routes.httpx.Client', return_value=mock_429_client):
+            fb_resp = self.client.post('/stream_chat', json={'message': '/imagine sunset beach', 'lang': 'en', 'history': []})
+        self.assertEqual(fb_resp.status_code, 200)
+        self.assertIn("https://image.pollinations.ai/prompt/sunset%20beach", fb_resp.text)
+
 
 if __name__ == '__main__':
     unittest.main()
