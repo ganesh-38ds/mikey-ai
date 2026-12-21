@@ -454,6 +454,48 @@ class MikeyAppTests(unittest.TestCase):
         if os.path.exists(uploaded_path):
             os.remove(uploaded_path)
 
+    def test_stream_chat_client_ocr_fallback_without_gemini(self):
+        import backend.routes as routes
+        from PIL import Image
+        import io
+
+        img = Image.new('RGB', (120, 60), color=(255, 255, 255))
+        buf = io.BytesIO()
+        img.save(buf, format='JPEG')
+        up = self.client.post('/upload-chat-image', files={'file': ('colab.jpg', buf.getvalue(), 'image/jpeg')})
+        self.assertEqual(up.status_code, 200)
+        img_url = up.json()['url']
+
+        mock_groq = MagicMock()
+        mock_choice = MagicMock()
+        mock_choice.message.content = "Google Colab notebook Copy of Untitled3.ipynb showing Accuracy: 1.0 (100.0%)."
+
+        def fake_create(**kwargs):
+            if kwargs.get('model') == 'meta-llama/llama-4-scout-17b-16e-instruct':
+                raise Exception("404 model_not_found")
+            return MagicMock(choices=[mock_choice])
+
+        mock_groq.chat.completions.create.side_effect = fake_create
+
+        with patch('backend.main.gemini_enabled', False), \
+             patch('backend.main.groq_client', mock_groq), \
+             patch('backend.routes._extract_ocr_text_local', return_value=""):
+            resp = self.client.post('/stream_chat', json={
+                'message': 'Summarize this screenshot',
+                'image_url': img_url,
+                'image_ocr_text': 'Copy of Untitled3.ipynb\nAccuracy: 1.0\nAccuracy Percentage: 100.0',
+                'lang': 'en',
+                'history': []
+            })
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Untitled3.ipynb", resp.text)
+        self.assertEqual(mock_groq.chat.completions.create.call_args.kwargs['model'], 'qwen/qwen3.8-27b')
+
+        uploaded_path = os.path.join(routes.UPLOAD_DIR, img_url.split('/')[-1])
+        if os.path.exists(uploaded_path):
+            os.remove(uploaded_path)
+
 
 if __name__ == '__main__':
     unittest.main()

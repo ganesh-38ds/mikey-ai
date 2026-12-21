@@ -5,6 +5,7 @@ from typing import Optional
 class ChatRequest(BaseModel):
     thread_id: Optional[str] = None
     image_url: Optional[str] = None
+    image_ocr_text: Optional[str] = None
     message: str
     history: list = Field(default_factory=list)
     lang: Optional[str] = "en"

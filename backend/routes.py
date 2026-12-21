@@ -711,12 +711,13 @@ def _extract_ocr_text_local(img) -> str:
     return ""
 
 
-def generate_fallback_vision_report(img, user_prompt="", blip_caption=""):
+def generate_fallback_vision_report(img, user_prompt="", blip_caption="", pre_ocr_text: str = ""):
     """Generate a concise fallback report with OCR text when cloud vision is unreachable (avoiding filler)."""
-    if not img:
+    clean_pre_ocr = (pre_ocr_text or "").strip()
+    if not img and not clean_pre_ocr:
         return "No image file was received. Please upload the image again."
     try:
-        ocr_text = _extract_ocr_text_local(img)
+        ocr_text = (_extract_ocr_text_local(img) if img else "") or clean_pre_ocr
         parts = []
         if blip_caption:
             parts.append(f"**Image Summary:** {blip_caption.capitalize()}.")
@@ -726,14 +727,14 @@ def generate_fallback_vision_report(img, user_prompt="", blip_caption=""):
             parts.append("*(Live AI vision is temporarily unavailable, so local text extraction was used.)*")
             return "\n\n".join(parts)
         return (
-            "I couldn't reach the live AI Vision service right now to inspect the objects/scene in this image. "
-            "Please check your internet connection or Gemini/Groq API key and try again."
+            "I couldn't reach a live AI Vision model to inspect non-text objects or scenes in this photo right now. "
+            "Screenshots and text-rich images work automatically; for scenery or object photos, add a free Google AI Studio key via `/vision` and try again."
         )
     except Exception:
         return "Live AI Vision could not inspect this image right now. Please try again."
 
 
-def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=None, image_url=None, is_doc_task=False, temperature: float = 0.5):
+def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=None, image_url=None, is_doc_task=False, temperature: float = 0.5, image_ocr_text: Optional[str] = None):
     loaded_img = None
     blip_caption = ""
     img_jpeg_bytes = None
@@ -898,8 +899,8 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                     continue
 
             # Free OCR + Groq text LLM fallback (works even without Gemini key or Groq vision model)
-            if loaded_img:
-                ocr_text = _extract_ocr_text_local(loaded_img)
+            if loaded_img or (image_ocr_text and image_ocr_text.strip()):
+                ocr_text = (_extract_ocr_text_local(loaded_img) if loaded_img else "") or (image_ocr_text or "").strip()
                 if ocr_text and len(ocr_text.strip()) >= 5:
                     try:
                         ocr_prompt = (
@@ -946,8 +947,8 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                 return f"Groq API Error: {groq_err}"
 
     # ── Step 3: Local OCR / Honest Vision Fallback ──────────────────────────────
-    if loaded_img:
-        return generate_fallback_vision_report(loaded_img, str(prompt_or_messages), blip_caption)
+    if loaded_img or (image_ocr_text and image_ocr_text.strip()):
+        return generate_fallback_vision_report(loaded_img, str(prompt_or_messages), blip_caption, pre_ocr_text=(image_ocr_text or ""))
 
     return "System Error: The AI provider is temporarily unavailable or out of quota."
 
@@ -1839,6 +1840,7 @@ def chat(req: ChatRequest, request: Request):
             image_url=req.image_url,
             is_doc_task=False,
             temperature=0.4 if effective_lang == "tenglish" else 0.5,
+            image_ocr_text=req.image_ocr_text,
         )
 
         if user and req.thread_id:
@@ -1915,14 +1917,16 @@ async def stream_chat(req: ChatRequest, request: Request):
         full_reply = ""
         try:
             # Fallback to non-streaming multimodal if image is attached
-            if req.image_url:
+            if req.image_url or (req.image_ocr_text and req.image_ocr_text.strip()):
                 full_reply = await asyncio.to_thread(
                     call_ai_chat,
                     req.message,
-                    system,
-                    req.history,
-                    req.image_url,
-                    False
+                    system_instruction=system,
+                    history=req.history,
+                    image_url=req.image_url,
+                    is_doc_task=False,
+                    temperature=(0.4 if effective_lang == "tenglish" else 0.5),
+                    image_ocr_text=req.image_ocr_text,
                 )
                 yield full_reply
             else:

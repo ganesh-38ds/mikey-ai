@@ -2708,6 +2708,8 @@ let currentThreadId = null;
 let threads = [];
 let pendingImageFile = null;
 let pendingImageUrl = null; // if using dataURL for local preview
+let pendingImageOcrPromise = null;
+let tesseractLoaderPromise = null;
 
 function generateId() { return Math.random().toString(36).substring(2, 15); }
 
@@ -2864,15 +2866,59 @@ function saveCurrentThread() {
   renderHistory();
 }
 
+function loadTesseractJs() {
+  if (window.Tesseract && typeof window.Tesseract.recognize === 'function') {
+    return Promise.resolve(window.Tesseract);
+  }
+  if (tesseractLoaderPromise) return tesseractLoaderPromise;
+  tesseractLoaderPromise = new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    script.async = true;
+    const timer = setTimeout(() => resolve(null), 8000);
+    script.onload = () => {
+      clearTimeout(timer);
+      resolve(window.Tesseract || null);
+    };
+    script.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    document.head.appendChild(script);
+  });
+  return tesseractLoaderPromise;
+}
+
+async function extractClientImageOcr(imgSrc) {
+  if (!imgSrc) return '';
+  try {
+    const tesseract = await loadTesseractJs();
+    if (!tesseract || typeof tesseract.recognize !== 'function') return '';
+    const ocrPromise = tesseract.recognize(imgSrc, 'eng').then((res) => {
+      const txt = (res && res.data && res.data.text) ? res.data.text.trim() : '';
+      return txt.slice(0, 6000);
+    });
+    return await Promise.race([
+      ocrPromise,
+      new Promise((resolve) => setTimeout(() => resolve(''), 12000))
+    ]);
+  } catch (err) {
+    console.warn('Client OCR skipped:', err);
+    return '';
+  }
+}
+
 function handleImageSelect(e) {
   const file = e.target.files[0];
   if (!file) return;
   pendingImageFile = file;
+  pendingImageOcrPromise = null;
   const reader = new FileReader();
-  reader.onload = (e) => {
-    pendingImageUrl = e.target.result;
+  reader.onload = (ev) => {
+    pendingImageUrl = ev.target.result;
     document.getElementById('imgPreview').src = pendingImageUrl;
     document.getElementById('imgPreviewContainer').style.display = 'block';
+    pendingImageOcrPromise = extractClientImageOcr(pendingImageUrl);
   };
   reader.readAsDataURL(file);
   document.getElementById('imageUpload').value = ''; // reset
@@ -2881,6 +2927,7 @@ function handleImageSelect(e) {
 function removeImage() {
   pendingImageFile = null;
   pendingImageUrl = null;
+  pendingImageOcrPromise = null;
   document.getElementById('imgPreviewContainer').style.display = 'none';
   document.getElementById('imgPreview').src = '';
 }
@@ -3011,18 +3058,29 @@ async function sendMessage(overrideText) {
   
   let uploadedImageUrl = null;
   let localImgDataUrl = pendingImageUrl;
-  
+  let extractedImageOcr = '';
+
   if (hasImage) {
-    // We upload it to backend if we have one
+    const activeOcrPromise = pendingImageOcrPromise || (localImgDataUrl ? extractClientImageOcr(localImgDataUrl) : Promise.resolve(''));
     const formData = new FormData();
     formData.append('file', pendingImageFile);
-    try {
-      const res = await fetch('/upload-chat-image', { method: 'POST', body: formData });
-      if (res.ok) {
-        const d = await res.json();
-        uploadedImageUrl = d.url;
-      }
-    } catch(e) { console.warn('Image upload failed, using local preview only'); }
+
+    const uploadTask = fetch('/upload-chat-image', { method: 'POST', body: formData })
+      .then(async (res) => {
+        if (res.ok) {
+          const d = await res.json();
+          uploadedImageUrl = d.url;
+        }
+      })
+      .catch(() => { console.warn('Image upload failed, using local preview only'); });
+
+    const ocrTask = Promise.race([
+      activeOcrPromise,
+      new Promise((resolve) => setTimeout(() => resolve(''), 6000))
+    ]).then((txt) => { extractedImageOcr = (txt || '').trim(); })
+      .catch(() => { extractedImageOcr = ''; });
+
+    await Promise.allSettled([uploadTask, ocrTask]);
     removeImage(); // clear preview
   }
   
@@ -3063,6 +3121,9 @@ async function sendMessage(overrideText) {
     const imgUrlToSend = uploadedImageUrl || (localImgDataUrl && localImgDataUrl.length < 500000 ? localImgDataUrl : null);
     if (imgUrlToSend) {
       payload.image_url = imgUrlToSend;
+    }
+    if (extractedImageOcr) {
+      payload.image_ocr_text = extractedImageOcr;
     }
     
     // UI Feedback for latency
