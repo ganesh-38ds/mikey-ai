@@ -481,6 +481,23 @@ def _ocr_image_bytes_fallback(img_bytes: bytes) -> str:
     except Exception as vis_err:
         print(f"PDF cloud OCR fallback error: {vis_err}")
 
+    # 2b. Free OCR.space cloud fallback (zero RAM, works without Gemini/PyMuPDF)
+    try:
+        import requests
+        r = requests.post(
+            "https://api.ocr.space/parse/image",
+            files={"file": ("page.jpg", img_bytes, "image/jpeg")},
+            data={"apikey": "helloworld", "language": "eng", "OCREngine": "2", "isOverlayRequired": "false"},
+            timeout=(3.0, 7.0),
+        )
+        if r.status_code == 200:
+            parsed = r.json().get("ParsedResults") or []
+            txt = "\n".join((p.get("ParsedText") or "").strip() for p in parsed).strip()
+            if txt:
+                return txt
+    except Exception as e:
+        print(f"PDF OCR.space fallback error: {e}")
+
     # 3. Local OCR fallback (pytesseract -> easyocr)
     try:
         from PIL import Image
@@ -536,6 +553,26 @@ def extract_text_from_file(file_path: str, filename: str) -> str:
                                 extracted_pages.append(page_txt)
                 except Exception as e:
                     print(f"pypdf embedded image OCR skipped: {e}")
+
+            # Final fallback: send PDF directly to free OCR.space if under 1MB
+            if not extracted_pages:
+                try:
+                    import requests
+                    if os.path.getsize(file_path) <= 950_000:
+                        with open(file_path, "rb") as pdf_fh:
+                            r = requests.post(
+                                "https://api.ocr.space/parse/image",
+                                files={"file": (filename, pdf_fh.read(), "application/pdf")},
+                                data={"apikey": "helloworld", "language": "eng", "OCREngine": "2", "filetype": "PDF"},
+                                timeout=(3.0, 8.0),
+                            )
+                        if r.status_code == 200:
+                            parsed = r.json().get("ParsedResults") or []
+                            txt = "\n".join((p.get("ParsedText") or "").strip() for p in parsed).strip()
+                            if txt:
+                                extracted_pages.append(txt)
+                except Exception as e:
+                    print(f"Direct PDF OCR.space fallback skipped: {e}")
 
             if extracted_pages:
                 return "\n\n".join(extracted_pages).strip()

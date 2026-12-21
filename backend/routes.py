@@ -651,8 +651,44 @@ def _pil_to_jpeg_bytes(img, max_dim: int = 1280) -> bytes:
     return buf.getvalue()
 
 
+def _extract_ocr_space(img_bytes: bytes, filename: str = "image.jpg", filetype: str = "") -> str:
+    """Free zero-RAM cloud OCR via OCR.space public endpoint (fallback when Gemini key unavailable)."""
+    try:
+        import requests
+        data = {"apikey": "helloworld", "language": "eng", "OCREngine": "2", "isOverlayRequired": "false"}
+        if filetype:
+            data["filetype"] = filetype
+        mime = "application/pdf" if filename.lower().endswith(".pdf") else "image/jpeg"
+        r = requests.post(
+            "https://api.ocr.space/parse/image",
+            files={"file": (filename, img_bytes, mime)},
+            data=data,
+            timeout=(3.0, 7.0),
+        )
+        if r.status_code == 200:
+            payload = r.json()
+            parsed = payload.get("ParsedResults") or []
+            texts = [(p.get("ParsedText") or "").strip() for p in parsed if (p.get("ParsedText") or "").strip()]
+            return "\n".join(texts).strip()
+    except Exception as e:
+        print(f"OCR.space fallback skipped: {e}")
+    return ""
+
+
+_EASYOCR_READER = None
+
+
 def _extract_ocr_text_local(img) -> str:
-    """Extract text locally using pytesseract or EasyOCR when cloud vision is unavailable."""
+    """Extract readable text using free OCR.space cloud OCR, pytesseract, or cached EasyOCR."""
+    try:
+        ocr_bytes = _pil_to_jpeg_bytes(img, max_dim=1400)
+        if len(ocr_bytes) > 950_000:
+            ocr_bytes = _pil_to_jpeg_bytes(img, max_dim=1000)
+        cloud_txt = _extract_ocr_space(ocr_bytes, filename="upload.jpg")
+        if cloud_txt:
+            return cloud_txt
+    except Exception:
+        pass
     try:
         import pytesseract
         txt = pytesseract.image_to_string(img).strip()
@@ -661,11 +697,13 @@ def _extract_ocr_text_local(img) -> str:
     except Exception:
         pass
     try:
+        global _EASYOCR_READER
         import easyocr
+        if _EASYOCR_READER is None:
+            _EASYOCR_READER = easyocr.Reader(['en'], gpu=False)
         buf = BytesIO()
-        img.save(buf, format="JPEG", quality=88)
-        reader = easyocr.Reader(['en'], gpu=False)
-        txt = "\n".join(reader.readtext(buf.getvalue(), detail=0)).strip()
+        img.save(buf, format="JPEG", quality=85)
+        txt = "\n".join(_EASYOCR_READER.readtext(buf.getvalue(), detail=0)).strip()
         if txt:
             return txt
     except Exception:
@@ -858,6 +896,32 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                 except Exception as groq_err:
                     print(f"Groq Vision error ({vision_model}): {groq_err}")
                     continue
+
+            # Free OCR + Groq text LLM fallback (works even without Gemini key or Groq vision model)
+            if loaded_img:
+                ocr_text = _extract_ocr_text_local(loaded_img)
+                if ocr_text and len(ocr_text.strip()) >= 5:
+                    try:
+                        ocr_prompt = (
+                            f"The user uploaded an image and asked: {user_msg}\n\n"
+                            f"Here is the exact text extracted from the uploaded image:\n"
+                            f"\"\"\"\n{ocr_text[:6000]}\n\"\"\"\n\n"
+                            f"Analyze and answer clearly using these details. Do NOT mention pixel dimensions or RGB colors."
+                        )
+                        res = backend.main.groq_client.chat.completions.create(
+                            model="qwen/qwen3.8-27b",
+                            messages=[
+                                {"role": "system", "content": system_instruction},
+                                {"role": "user", "content": ocr_prompt},
+                            ],
+                            max_tokens=700,
+                            temperature=0.4,
+                        )
+                        reply = (res.choices[0].message.content or "").strip()
+                        if reply:
+                            return reply
+                    except Exception as ocr_llm_err:
+                        print(f"Groq OCR-summary error: {ocr_llm_err}")
         else:
             try:
                 messages = [{"role": "system", "content": system_instruction}]
