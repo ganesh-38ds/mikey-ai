@@ -528,6 +528,7 @@ class MikeyAppTests(unittest.TestCase):
         )
 
         with patch('backend.routes._refine_image_prompt', return_value="cute blue robot"), \
+             patch('backend.routes._generate_via_hf_flux', return_value=None), \
              patch('backend.routes.httpx.Client', return_value=mock_http_client):
             gen_resp = self.client.post('/chat', json={'message': 'generate an image of cute blue robot', 'lang': 'en', 'history': []})
 
@@ -544,7 +545,17 @@ class MikeyAppTests(unittest.TestCase):
             if os.path.exists(saved_p):
                 os.remove(saved_p)
 
-        # If server-side Pollinations fetch hits 429, fall back to direct keyless Pollinations URL for browser loading
+        # Follow-up noun ("fish") right after an image generation routes cleanly to HF FLUX engine
+        with patch('backend.routes._generate_via_hf_flux', return_value='/uploads/gen_flux_test.jpg'):
+            fu_resp = self.client.post('/stream_chat', json={
+                'message': 'fish',
+                'lang': 'en',
+                'history': [{'role': 'assistant', 'content': '[Generated an image earlier]'}]
+            })
+        self.assertEqual(fu_resp.status_code, 200)
+        self.assertIn("![Generated Image](/uploads/gen_flux_test.jpg)", fu_resp.text)
+
+        # If both HF FLUX and server-side Pollinations fetch hit 429, fall back to direct keyless Pollinations URL for browser loading
         mock_429_client = MagicMock()
         mock_429_client.__enter__.return_value.get.return_value = MagicMock(
             status_code=429,
@@ -552,6 +563,7 @@ class MikeyAppTests(unittest.TestCase):
             content=b"rate limited",
         )
         with patch('backend.routes._refine_image_prompt', return_value="sunset beach"), \
+             patch('backend.routes._generate_via_hf_flux', return_value=None), \
              patch('backend.routes.httpx.Client', return_value=mock_429_client):
             fb_resp = self.client.post('/stream_chat', json={'message': '/imagine sunset beach', 'lang': 'en', 'history': []})
         self.assertEqual(fb_resp.status_code, 200)

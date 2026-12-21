@@ -3167,7 +3167,9 @@ async function sendMessage(overrideText) {
       .filter(h => !h.content || !/text-based mode|cannot directly access|do not have the capability|cannot generate or create images|cannot generate the official/i.test(h.content))
       .map(h => ({
         role: h.role,
-        content: h.content,
+        content: (h.role === 'assistant' && /!\[Generated Image\]\(/i.test(h.content || ''))
+          ? '[Generated an image earlier]'
+          : h.content,
         image_url: (h.image_url && h.image_url.startsWith('/uploads/')) ? h.image_url : null
       }));
 

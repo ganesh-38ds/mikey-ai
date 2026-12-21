@@ -1435,9 +1435,78 @@ def _refine_image_prompt(raw_prompt: str) -> str:
     return clean
 
 
+def _save_generated_image_bytes(raw_bytes: bytes, content_type: str = "") -> Optional[str]:
+    """Persist generated image bytes into UPLOAD_DIR (converting WebP to universal JPEG when PIL is available)."""
+    if not raw_bytes or len(raw_bytes) < 2000:
+        return None
+    ctype = (content_type or "").lower()
+    ext = "png" if "png" in ctype else ("webp" if "webp" in ctype else "jpg")
+    out_bytes = raw_bytes
+    if ext == "webp":
+        try:
+            from PIL import Image
+            im = Image.open(BytesIO(raw_bytes)).convert("RGB")
+            buf = BytesIO()
+            im.save(buf, format="JPEG", quality=92)
+            out_bytes = buf.getvalue()
+            ext = "jpg"
+        except Exception:
+            pass
+    fname = f"gen_{uuid.uuid4().hex}.{ext}"
+    fpath = os.path.join(UPLOAD_DIR, fname)
+    with open(fpath, "wb") as fh:
+        fh.write(out_bytes)
+    return f"/uploads/{fname}"
+
+
+def _generate_via_hf_flux(refined_prompt: str) -> Optional[str]:
+    """Generate a 100% free 512x512 image via Hugging Face public FLUX.1-schnell Gradio API (no key, no 45s cooldown)."""
+    if not httpx:
+        return None
+    base = "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer"
+    try:
+        with httpx.Client(timeout=18.0, follow_redirects=True) as client:
+            r = client.post(
+                base,
+                json={"data": [refined_prompt, random.randint(0, 2147483647), True, 512, 512, 4]},
+            )
+            if r.status_code != 200:
+                return None
+            eid = (r.json() or {}).get("event_id")
+            if not eid:
+                return None
+            r2 = client.get(f"{base}/{eid}")
+            if r2.status_code != 200:
+                return None
+            img_url = None
+            for line in r2.text.splitlines():
+                if line.startswith("data: "):
+                    try:
+                        arr = json.loads(line[6:])
+                        if isinstance(arr, list) and arr and isinstance(arr[0], dict):
+                            img_url = arr[0].get("url")
+                    except Exception:
+                        continue
+            if not img_url:
+                return None
+            ir = client.get(img_url)
+            if ir.status_code == 200:
+                return _save_generated_image_bytes(ir.content, ir.headers.get("content-type", ""))
+    except Exception as err:
+        print(f"HF FLUX image fallback triggered: {err}")
+    return None
+
+
 def generate_free_image(user_prompt: str) -> tuple[str, str]:
-    """Generate a 100% free AI image via Pollinations.ai and cache locally in UPLOAD_DIR when reachable."""
+    """Generate a 100% free AI image (HF FLUX.1-schnell primary -> Pollinations turbo fallback)."""
     refined = _refine_image_prompt(user_prompt)
+
+    # Engine 1: Hugging Face public FLUX.1-schnell (fast ~3-5s, no watermark, no 45s IP limit)
+    hf_path = _generate_via_hf_flux(refined)
+    if hf_path:
+        return hf_path, refined
+
+    # Engine 2: Pollinations.ai turbo fallback
     seed = random.randint(1, 9999999)
     encoded = urllib.parse.quote(refined, safe="")
     pollinations_url = f"https://image.pollinations.ai/prompt/{encoded}?width=512&height=512&nologo=true&model=turbo&seed={seed}"
@@ -1447,18 +1516,56 @@ def generate_free_image(user_prompt: str) -> tuple[str, str]:
             with httpx.Client(timeout=12.0, follow_redirects=True) as client:
                 r = client.get(pollinations_url, headers={"User-Agent": "Mozilla/5.0 MikeyAI/1.0"})
             ctype = (r.headers.get("content-type") or "").lower()
-            if r.status_code == 200 and ctype.startswith("image/") and len(r.content) >= 2000:
-                ext = "png" if "png" in ctype else ("webp" if "webp" in ctype else "jpg")
-                fname = f"gen_{uuid.uuid4().hex}.{ext}"
-                fpath = os.path.join(UPLOAD_DIR, fname)
-                with open(fpath, "wb") as fh:
-                    fh.write(r.content)
-                return f"/uploads/{fname}", refined
+            if r.status_code == 200 and ctype.startswith("image/"):
+                saved = _save_generated_image_bytes(r.content, ctype)
+                if saved:
+                    return saved, refined
         except Exception as err:
             print(f"Pollinations server fetch fallback to direct URL: {err}")
 
-    # Fallback directly to keyless Pollinations URL so user's browser can load it from their IP
+    # Engine 3: Direct keyless Pollinations URL for browser-side loading
     return pollinations_url, refined
+
+
+def resolve_image_followup_intent(req: ChatRequest, intent_info: dict) -> dict:
+    """If the user just generated an image and sends a short follow-up noun (e.g. 'fish'), route it to image generation."""
+    if getattr(req, "image_url", None) or intent_info.get("intent") != "GENERAL":
+        return intent_info
+    history = getattr(req, "history", None) or []
+    if not history:
+        return intent_info
+
+    last_bot = ""
+    for h in reversed(history[-4:]):
+        if isinstance(h, dict) and h.get("role") == "assistant":
+            last_bot = (h.get("content") or "")
+            break
+    if not any(tag in last_bot for tag in ("![Generated Image]", "Here is your generated image", "[Generated an image earlier]", "Mee image ready ayyindi")):
+        return intent_info
+
+    raw = (req.message or "").strip(" ?!.,:")
+    lower = raw.lower()
+    words = lower.split()
+    non_followup = {
+        "hi", "hello", "hey", "ok", "okay", "k", "thanks", "thank", "thank you", "thx", "cool",
+        "nice", "good", "great", "awesome", "wow", "super", "bye", "yes", "no", "stop", "help",
+    }
+    if (
+        1 <= len(words) <= 5
+        and lower not in non_followup
+        and "?" not in (req.message or "")
+        and not re.match(r'^(?:what|why|how|who|when|where|which|explain|can|could|do|is|are)\b', lower)
+    ):
+        clean_subj = re.sub(r'^(?:now|next|try|one\s+more|another|make\s+it|show\s+me)\s+', '', raw, flags=re.I).strip(" ?!.,:")
+        if clean_subj:
+            return {
+                "intent": "IMAGE_GENERATION",
+                "language": intent_info.get("language", "en"),
+                "requires_live_data": False,
+                "category": "image_generation",
+                "query": clean_subj,
+            }
+    return intent_info
 
 
 def build_image_generation_reply(prompt: str, effective_lang: str, intent: str) -> tuple[str, Optional[str]]:
@@ -1987,7 +2094,7 @@ def chat(req: ChatRequest, request: Request):
     start_ms = int(time.time() * 1000)
     try:
         user = get_current_user(request)
-        intent_info = universal_intent_router(req.message)
+        intent_info = resolve_image_followup_intent(req, universal_intent_router(req.message))
         intent = intent_info["intent"]
         lang = intent_info["language"]
         effective_lang = resolve_effective_lang(req.lang, req.message, lang)
@@ -2079,7 +2186,7 @@ def chat(req: ChatRequest, request: Request):
 async def stream_chat(req: ChatRequest, request: Request):
     user = get_current_user(request)
     req_id = f"req_{int(time.time()*1000)}"
-    intent_info = universal_intent_router(req.message)
+    intent_info = resolve_image_followup_intent(req, universal_intent_router(req.message))
     intent = intent_info["intent"]
     lang = intent_info["language"]
     effective_lang = resolve_effective_lang(req.lang, req.message, lang)
