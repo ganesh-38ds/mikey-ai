@@ -94,7 +94,7 @@ async def health_check():
     return {
         "status": "healthy",
         "service": "Mikey",
-        "version": "v230",
+        "version": "v231",
         "timestamp": datetime.utcnow().isoformat()
     }
 

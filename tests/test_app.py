@@ -503,8 +503,11 @@ class MikeyAppTests(unittest.TestCase):
 
         self.assertEqual(routes.extract_image_gen_intent("can you generate images")["intent"], "IMAGE_CAPABILITY")
         self.assertEqual(routes.extract_image_gen_intent("generate an image of cute blue robot")["prompt"], "cute blue robot")
+        self.assertEqual(routes.extract_image_gen_intent("generate bmw car")["prompt"], "bmw car")
+        self.assertEqual(routes.extract_image_gen_intent("free fire logoo generate please")["prompt"], "free fire logo")
         self.assertEqual(routes.extract_image_gen_intent("oka lion bomma geeyi")["intent"], "IMAGE_GENERATION")
         self.assertIsNone(routes.extract_image_gen_intent("how to generate images in python"))
+        self.assertIsNone(routes.extract_image_gen_intent("create a reminder for tomorrow"))
 
         # Capability reply over /stream_chat
         cap_resp = self.client.post('/stream_chat', json={'message': 'can you generate images', 'lang': 'en', 'history': []})

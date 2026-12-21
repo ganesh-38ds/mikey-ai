@@ -148,28 +148,57 @@ function setLang(lang, persist = true) {
   }
 }
 
+function retryGeneratedImg(btnEl, baseSrc) {
+  const wrap = btnEl.closest('.generated-img-wrap');
+  if (!wrap) return;
+  const img = document.createElement('img');
+  img.className = 'generated-chat-img';
+  img.alt = 'Generated Image';
+  img.onerror = function() { handleGeneratedImgError(this); };
+  const sep = baseSrc.includes('?') ? '&' : '?';
+  img.src = baseSrc + sep + 'seed=' + Math.floor(Math.random() * 9999999);
+  wrap.replaceChildren(img);
+}
+
 function handleGeneratedImgError(imgEl) {
   const wrap = imgEl.closest('.generated-img-wrap');
   const src = imgEl.getAttribute('src') || '';
   if (!wrap) return;
-  if (!imgEl.dataset.retried) {
-    imgEl.dataset.retried = '1';
-    const sep = src.includes('?') ? '&' : '?';
+  const tries = parseInt(imgEl.dataset.retries || '0', 10);
+  if (tries < 2) {
+    imgEl.dataset.retries = String(tries + 1);
+    const waitMs = tries === 0 ? 3000 : 8000;
+    const baseSrc = imgEl.dataset.baseSrc || src;
+    imgEl.dataset.baseSrc = baseSrc;
+    const sep = baseSrc.includes('?') ? '&' : '?';
     setTimeout(() => {
       if (document.body.contains(imgEl)) {
-        imgEl.src = src + sep + 'retry=' + Date.now();
+        imgEl.src = baseSrc + sep + 'r=' + Date.now();
       }
-    }, 2500);
+    }, waitMs);
     return;
   }
+  const baseSrc = imgEl.dataset.baseSrc || src;
   const note = document.createElement('div');
   note.className = 'generated-img-fallback';
-  note.textContent = 'Free image generator is temporarily busy — ';
+  note.textContent = 'Free image generator hit a short burst limit — ';
+
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'download-img-btn';
+  retryBtn.style.marginLeft = '6px';
+  retryBtn.style.cursor = 'pointer';
+  retryBtn.textContent = '🔄 Retry Image';
+  retryBtn.onclick = function() { retryGeneratedImg(this, baseSrc); };
+
   const link = document.createElement('a');
-  link.href = src;
+  link.href = baseSrc;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.textContent = 'Open / Retry Image';
+  link.style.marginLeft = '8px';
+  link.textContent = 'Open Direct';
+
+  note.appendChild(retryBtn);
   note.appendChild(link);
   wrap.replaceChildren(note);
 }
@@ -3135,7 +3164,7 @@ async function sendMessage(overrideText) {
   
   // Sanitize history payload to prevent massive base64 strings or past refusal messages from repeating
     const cleanHistory = chatHistory.slice(0, -1)
-      .filter(h => !h.content || !/text-based mode|cannot directly access|do not have the capability/i.test(h.content))
+      .filter(h => !h.content || !/text-based mode|cannot directly access|do not have the capability|cannot generate or create images|cannot generate the official/i.test(h.content))
       .map(h => ({
         role: h.role,
         content: h.content,

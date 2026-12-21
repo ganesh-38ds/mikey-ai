@@ -1256,6 +1256,7 @@ def build_base_system_prompt(req: ChatRequest, user, effective_lang: str) -> str
         system += "\n\nDYNAMIC TONE MATCHING: Analyze the user's tone (e.g., friendly, professional, casual, serious, use of slang, short vs long sentences). You MUST perfectly mirror their behavior and emotional tone. Act like a human peer to the user. Do not explicitly state that you are mirroring them. Maintain your core identity as Mikey."
 
     system += "\n\nSAFETY AND BEHAVIOR INSTRUCTION: Always maintain absolute respect for the user. Do not misbehave, use inappropriate language, or be rude under any circumstances, even if the user's tone is aggressive. Maintain a helpful and safe demeanor."
+    system += "\n\nIMAGE GENERATION CAPABILITY: Mikey supports 100% free image generation natively. Never say you cannot generate images, and NEVER invent or output raw `![Generated Image](...)` markdown or `[Download Image](...)` links yourself unless returned by the backend image generator."
     if req.persona == "technical":
         system += "\n\nOperating Mode: Technical Specialist. Provide detailed, analytical explanations, include code snippets or structural breakdowns where appropriate."
     elif req.persona == "creative":
@@ -1302,47 +1303,86 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
     if not msg:
         return None
     raw = msg.strip()
-    lower = raw.lower()
+    raw_norm = re.sub(r'\blogoo+\b', 'logo', raw, flags=re.I)
+    raw_norm = re.sub(r'\bpicc+\b', 'pic', raw_norm, flags=re.I)
+    raw_norm = re.sub(r'\b(?:imge|imag)\b', 'image', raw_norm, flags=re.I)
+    raw_norm = re.sub(r'\b(?:genrate|genarate|generat)\b', 'generate', raw_norm, flags=re.I)
+    lower = raw_norm.lower()
 
-    slash_m = re.match(r'^/(?:imagine|draw|img)\s*(.*)$', raw, re.I)
+    slash_m = re.match(r'^/(?:imagine|draw|img)\s*(.*)$', raw_norm, re.I)
     if slash_m:
         p = slash_m.group(1).strip()
         return {"intent": "IMAGE_GENERATION" if p else "IMAGE_CAPABILITY", "prompt": p}
 
-    # Do not intercept coding or technical how-to questions
-    if re.search(r'\b(?:how\s+to|how\s+do|python|javascript|html|css|react|api|code|script|library)\b', lower):
+    # Never intercept coding, technical how-to, or explanatory questions
+    if re.search(r'\b(?:how\s+to|how\s+do|why\s+does|what\s+is|explain|fix|debug|python|javascript|typescript|html|css|react|api|code|script|library)\b', lower):
         return None
 
+    visual_nouns = r'(?:images?|pictures?|photos?|pics?|art|artwork|illustrations?|portraits?|logos?|wallpapers?|posters?|avatars?|cartoons?|paintings?|sketches?|drawings?|bomma)'
+    gen_verbs = r'(?:generate|create|draw|paint|sketch|render|illustrate|design|make)'
+    te_verbs = r'(?:generate|create|make|draw|geeyi|cheyyi|chey|cheyi|chestava|banao)'
+    non_visual_pattern = (
+        r'\b(?:summary|report|essay|article|story|poem|song|lyrics|joke|email|mail|letter|message|reply|response|'
+        r'text|paragraph|notes?|outline|plan|schedule|timetable|roadmap|resume|cv|cover|quiz|test|questions?|answers?|'
+        r'mcqs?|list|table|chart|graph|program|function|class|app|website|webpage|page|json|csv|sql|query|regex|'
+        r'prompt|password|title|caption|hashtags|ideas|names|slogan|bio|tweet|post|presentation|ppt|slides|pdf|doc|'
+        r'document|excel|formula|equation|dataset|synthetic|mock|sample|key|token|link|url|uuid|hash|video|audio|voice|music|'
+        r'reminder|reminders|task|tasks|todo|account|thread|chat|sure|sense|laugh|noise|money)\b'
+    )
+
+    prompt_part = None
+
     en_m = re.match(
-        r'^(?:(?:hey|hi|hello)\s+)?(?:mikey[,\s]+)?'
-        r'(?:please\s+|plz\s+|can\s+(?:you|u)\s+|could\s+(?:you|u)\s+|will\s+you\s+|would\s+you\s+|do\s+you\s+|are\s+(?:you|u)\s+able\s+to\s+)*'
-        r'(?:generate|create|draw|paint|sketch|render|illustrate|design|make)\s+'
-        r'(?:me\s+)?(?:an?\s+)?(?:free\s+|ai\s+)*'
-        r'(?:images?|pictures?|photos?|pics?|art|artwork|illustrations?|portraits?|logos?|wallpapers?|posters?|avatars?|cartoons?)'
-        r'(?:\s+(?:of|for|about|showing|with|:|-)\s*(.*)|\s+(.*))?\s*[?!.]*$',
-        raw,
+        rf'^(?:(?:hey|hi|hello)\s+)?(?:mikey[,\s]+)?'
+        rf'(?:please\s+|plz\s+|can\s+(?:you|u)\s+|could\s+(?:you|u)\s+|will\s+you\s+|would\s+you\s+|do\s+you\s+|are\s+(?:you|u)\s+able\s+to\s+)*'
+        rf'{gen_verbs}\s+(?:me\s+)?(?:an?\s+)?(?:free\s+|ai\s+)*'
+        rf'{visual_nouns}(?:\s+(?:of|for|about|showing|with|:|-)\s*(.*)|\s+(.*))?\s*[?!.]*$',
+        raw_norm,
         re.I,
     )
     if en_m:
-        prompt_part = (en_m.group(1) or en_m.group(2) or "").strip(" ?!.,:")
+        tail = (en_m.group(1) or en_m.group(2) or "").strip(" ?!.,:")
+        noun_hit = re.search(rf'\b{visual_nouns}\b', raw_norm, re.I)
+        noun_word = noun_hit.group(0).lower() if noun_hit else ""
+        if noun_word in {"logo", "logos", "wallpaper", "wallpapers", "poster", "posters", "avatar", "avatars", "cartoon", "cartoons", "portrait", "portraits"} and tail:
+            prompt_part = f"{tail} {noun_word}" if noun_word not in tail.lower() else tail
+        else:
+            prompt_part = tail
     else:
-        te_m = re.search(
-            r'(?:oka\s+)?(?:image|photo|pic|picture|bomma)\s+(?:generate|create|make|draw|geeyi|cheyyi|chey|cheyi|chestava)\s*(.*)$',
-            raw,
+        suffix_m = re.match(
+            rf'^(?:oka\s+)?(.+?)\s+{te_verbs}(?:\s+(?:please|plz|bro|mikey|cheyyi|chey))?\s*[?!.]*$',
+            raw_norm,
             re.I,
         )
-        te_after = te_m.group(1).strip(" ?!.,:") if te_m else ""
-        if te_after:
-            prompt_part = te_after
+        te_after_m = re.match(
+            rf'^(?:oka\s+)?{visual_nouns}\s+{te_verbs}\s+(.+?)\s*[?!.]*$',
+            raw_norm,
+            re.I,
+        )
+        if te_after_m and te_after_m.group(1).strip(" ?!.,:").lower() not in {"please", "plz", "bro", "mikey", "cheyyi", "chey"}:
+            prompt_part = te_after_m.group(1).strip(" ?!.,:")
+        elif suffix_m:
+            cand = suffix_m.group(1).strip(" ?!.,:")
+            cand_cleaned = re.sub(r'\s+(?:image|photo|pic|picture|bomma)$', '', cand, flags=re.I).strip()
+            has_visual = bool(re.search(rf'\b{visual_nouns}\b', cand, re.I))
+            if cand_cleaned and (has_visual or not re.search(non_visual_pattern, cand.lower())):
+                prompt_part = cand_cleaned
         else:
-            te_prefix = re.match(
-                r'^(?:oka\s+)?(.+?)\s+(?:image|photo|pic|picture|bomma)\s+(?:generate|create|make|draw|geeyi|cheyyi|chey|cheyi|chestava)\b.*$',
-                raw,
+            direct_m = re.match(
+                r'^(?:(?:hey|hi|hello)\s+)?(?:mikey[,\s]+)?'
+                r'(?:please\s+|plz\s+|can\s+(?:you|u)\s+|could\s+(?:you|u)\s+)*'
+                r'(generate|draw|paint|sketch|render|illustrate)\s+(?:me\s+)?(.+?)\s*[?!.]*$',
+                raw_norm,
                 re.I,
             )
-            if not te_m and not te_prefix:
-                return None
-            prompt_part = (te_prefix.group(1) if te_prefix else "").strip(" ?!.,:")
+            if direct_m:
+                subj = re.sub(r'^(?:an?|the)\s+', '', direct_m.group(2).strip(" ?!.,:"), flags=re.I)
+                subj = re.sub(r'\s+(?:please|plz|bro|mikey|for free|free)$', '', subj, flags=re.I).strip()
+                if subj and not re.search(non_visual_pattern, subj.lower()) and len(subj.split()) <= 10:
+                    prompt_part = subj
+
+    if prompt_part is None:
+        return None
 
     prompt_part = re.sub(r'^(?:of|for|about|showing|with|me|oka|nuvvu|nv)\s+', '', prompt_part, flags=re.I).strip(" ?!.,:")
     prompt_part = re.sub(r'\s+(?:please|plz|bro|mikey|for free|free)\s*$', '', prompt_part, flags=re.I).strip(" ?!.,:")
@@ -1400,11 +1440,11 @@ def generate_free_image(user_prompt: str) -> tuple[str, str]:
     refined = _refine_image_prompt(user_prompt)
     seed = random.randint(1, 9999999)
     encoded = urllib.parse.quote(refined, safe="")
-    pollinations_url = f"https://image.pollinations.ai/prompt/{encoded}?width=512&height=512&nologo=true&seed={seed}"
+    pollinations_url = f"https://image.pollinations.ai/prompt/{encoded}?width=512&height=512&nologo=true&model=turbo&seed={seed}"
 
     if httpx:
         try:
-            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+            with httpx.Client(timeout=12.0, follow_redirects=True) as client:
                 r = client.get(pollinations_url, headers={"User-Agent": "Mozilla/5.0 MikeyAI/1.0"})
             ctype = (r.headers.get("content-type") or "").lower()
             if r.status_code == 200 and ctype.startswith("image/") and len(r.content) >= 2000:
