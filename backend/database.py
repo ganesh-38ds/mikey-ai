@@ -433,7 +433,7 @@ def _ocr_image_bytes_fallback(img_bytes: bytes) -> str:
             try:
                 if _bm._use_new_genai and _bm.genai_types:
                     part = _bm.genai_types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg")
-                    for m in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                    for m in ("gemini-3-flash-preview", "gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"):
                         try:
                             resp = _bm.gemini_client.models.generate_content(
                                 model=m,
@@ -444,7 +444,7 @@ def _ocr_image_bytes_fallback(img_bytes: bytes) -> str:
                         except Exception:
                             continue
                 else:
-                    for m in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                    for m in ("gemini-3-flash-preview", "gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"):
                         try:
                             model = _bm.gemini_client.GenerativeModel(m)
                             resp = model.generate_content([img, "Extract all text and key details from this document page accurately."])

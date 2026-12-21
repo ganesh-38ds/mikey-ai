@@ -714,7 +714,7 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
 
     # ── Step 1: Try Gemini first if enabled (best vision quality) ────────────────
     import backend.main
-    gemini_models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.0-flash-lite']
+    gemini_models = ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.1-flash-lite-preview', 'gemini-flash-latest']
     if backend.main.gemini_enabled and backend.main.gemini_client:
         try:
             reply = ""
@@ -844,7 +844,7 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                 "cannot view", "cannot process external images", "do not have the capability",
                 "i'm unable to access", "i cannot access", "as a text-based"
             ]
-            for vision_model in ("meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"):
+            for vision_model in ("meta-llama/llama-4-scout-17b-16e-instruct",):
                 try:
                     res = backend.main.groq_client.chat.completions.create(
                         model=vision_model,
