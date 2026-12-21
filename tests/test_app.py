@@ -581,6 +581,55 @@ class MikeyAppTests(unittest.TestCase):
         self.assertEqual(fb_resp.status_code, 200)
         self.assertIn("https://image.pollinations.ai/prompt/sunset%20beach", fb_resp.text)
 
+    def test_knowledge_diagram_routes_to_edu_resources_not_ai_art(self):
+        import backend.routes as routes
+
+        # Educational/architecture picture requests must route to KNOWLEDGE_DIAGRAM, NEVER AI art
+        self.assertIsNone(routes.extract_image_gen_intent("spark architecture picture"))
+        routed = routes.universal_intent_router("spark architecture picture")
+        self.assertEqual(routed["intent"], "KNOWLEDGE_DIAGRAM")
+        self.assertEqual(routed["category"], "knowledge")
+        self.assertIn("apache spark", routed["query"].lower())
+
+        # Follow-up guard must NOT turn technical diagram prompts into AI art even right after an image turn
+        req = routes.ChatRequest(
+            message="spark architecture picture",
+            history=[{"role": "assistant", "content": "[Generated an image earlier]"}],
+        )
+        resolved = routes.resolve_image_followup_intent(req, routed)
+        self.assertEqual(resolved["intent"], "KNOWLEDGE_DIAGRAM")
+
+        mock_resources = [
+            {
+                "title": "Apache Spark Architecture - GeeksforGeeks",
+                "source": "GeeksforGeeks",
+                "snippet": "Spark follows master-slave architecture with Driver and Executors.",
+                "pubDate": "Study Resource",
+                "link": "https://www.geeksforgeeks.org/apache-spark-architecture/",
+            },
+            {
+                "title": "Apache Spark - Wikipedia",
+                "source": "Wikipedia",
+                "snippet": "Apache Spark is an open-source unified analytics engine.",
+                "pubDate": "Wikipedia Knowledge Base",
+                "link": "https://en.wikipedia.org/wiki/Apache_Spark",
+            },
+        ]
+        stream_chunks = [
+            "Apache Spark uses a Driver Program, Cluster Manager, and Executors.\n\n```mermaid\nflowchart TD\nA[\"Driver\"] --> B[\"Executors\"]\n```"
+        ]
+        with patch('backend.routes.fetch_realtime_knowledge', return_value=mock_resources), \
+             patch('backend.routes.call_ai_chat_stream', return_value=iter(stream_chunks)):
+            resp = self.client.post('/stream_chat', json={
+                'message': 'spark architecture picture',
+                'lang': 'tenglish',
+                'history': [{'role': 'assistant', 'content': '[Generated an image earlier]'}]
+            })
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("```mermaid", resp.text)
+        self.assertIn("https://www.geeksforgeeks.org/apache-spark-architecture/", resp.text)
+
 
 if __name__ == '__main__':
     unittest.main()

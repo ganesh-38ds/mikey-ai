@@ -240,6 +240,77 @@ function handleGeneratedImgError(imgEl) {
   wrap.replaceChildren(note);
 }
 
+let mermaidLoaderPromise = null;
+function loadMermaidJs() {
+  if (window.mermaid && typeof window.mermaid.render === 'function') {
+    return Promise.resolve(window.mermaid);
+  }
+  if (mermaidLoaderPromise) return mermaidLoaderPromise;
+  mermaidLoaderPromise = new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js';
+    script.async = true;
+    const timer = setTimeout(() => resolve(null), 8000);
+    script.onload = () => {
+      clearTimeout(timer);
+      if (window.mermaid) {
+        try {
+          window.mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+        } catch (_) {}
+      }
+      resolve(window.mermaid || null);
+    };
+    script.onerror = () => { clearTimeout(timer); resolve(null); };
+    document.head.appendChild(script);
+  });
+  return mermaidLoaderPromise;
+}
+
+async function renderMermaidDiagrams(container) {
+  if (!container) return;
+  const blocks = container.querySelectorAll('pre code.language-mermaid');
+  if (!blocks.length) return;
+  const mermaid = await loadMermaidJs();
+  if (!mermaid) return;
+
+  for (const codeEl of blocks) {
+    const pre = codeEl.closest('pre');
+    if (!pre || pre.dataset.mermaidRendered) continue;
+    pre.dataset.mermaidRendered = '1';
+    const def = (codeEl.textContent || '').trim();
+    if (!def) continue;
+    try {
+      const uid = 'mikey-diag-' + Math.random().toString(36).slice(2, 10);
+      const { svg } = await mermaid.render(uid, def);
+      const wrap = document.createElement('div');
+      wrap.className = 'mermaid-diagram-wrap';
+      const svgBox = document.createElement('div');
+      svgBox.className = 'mermaid-svg-box';
+      svgBox.innerHTML = svg;
+
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'download-img-btn';
+      dlBtn.textContent = '⬇ Download Diagram (SVG)';
+      dlBtn.onclick = () => {
+        const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'mikey-architecture-diagram.svg';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+
+      wrap.appendChild(svgBox);
+      wrap.appendChild(dlBtn);
+      pre.replaceWith(wrap);
+    } catch (err) {
+      console.warn('Mermaid diagram render skipped:', err);
+    }
+  }
+}
+
 function formatMarkdown(text) {
   if (!text) return '';
   if (typeof marked !== 'undefined') {
@@ -260,7 +331,7 @@ function formatMarkdown(text) {
     // Format Sources section into modern cards
     html = html.replace(/<p><strong>Sources:<\/strong><\/p>\s*<ul>([\s\S]*?)<\/ul>/gi, function(match, items) {
       const pills = items.replace(/<li>([\s\S]*?)<\/li>/gi, '<div class="source-pill">$1</div>');
-      return `<div class="sources-card-container"><div class="sources-header">🌐 Verified Real-Time Web Sources</div><div class="sources-list">${pills}</div></div>`;
+      return `<div class="sources-card-container"><div class="sources-header">🌐 Verified Resources & Study Links</div><div class="sources-list">${pills}</div></div>`;
     });
     return html;
   }
@@ -573,6 +644,7 @@ function appendMsg(who, text, emoji, imageUrl) {
   div.innerHTML = `<div class="avatar ${who}-av">${emoji}</div><div class="bubble ${who}-bubble">${contentHtml}</div>${actionsHtml}`;
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+  if (who === 'bot') renderMermaidDiagrams(div);
 }
 
 function appendSystemMsg(phase, text) {
@@ -595,6 +667,7 @@ function appendSystemMsg(phase, text) {
   
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+  if (who === 'bot') renderMermaidDiagrams(div);
 }
 
 let lastAnnouncePoll = Date.now() / 1000;
@@ -1241,6 +1314,7 @@ voiceQueue.onEndAll = () => {
 function cleanTextForSpeech(text) {
   if (!text) return '';
   return text
+    .replace(/```mermaid[\s\S]*?```/gi, '')
     .replace(/\*\*Sources:\*\*[\s\S]*$/i, '')
     .replace(/🌐\s*Verified Real[- ]Time Web Sources[\s\S]*$/i, '')
     .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
@@ -3078,6 +3152,7 @@ function appendConnectionError() {
   `;
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+  if (who === 'bot') renderMermaidDiagrams(div);
 }
 
 function autoResizeChatInput() {
@@ -3359,6 +3434,7 @@ async function sendMessage(overrideText) {
         if (fullReply) {
           bubble.innerHTML = formatMarkdown(fullReply);
           box.scrollTop = box.scrollHeight;
+          renderMermaidDiagrams(bubble);
         }
         
         // Attach Claude-style bot action buttons after stream completes

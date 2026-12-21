@@ -365,6 +365,8 @@ h1, h2, h3, h4, h5 { font-family: 'Inter', sans-serif; font-weight: 600; }
 .download-img-btn { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 6px 12px; border-radius: 8px; background: rgba(255,255,255,0.08); color: var(--accent-primary, #38bdf8); font-size: 0.85rem; font-weight: 500; text-decoration: none; border: 1px solid rgba(255,255,255,0.12); }
 .download-img-btn:hover { background: rgba(255,255,255,0.15); }
 .generated-img-fallback { padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.05); font-size: 0.88rem; }
+.mermaid-diagram-wrap { margin: 12px 0; padding: 14px; border-radius: 12px; background: #0f141e; border: 1px solid rgba(255,255,255,0.12); overflow-x: auto; }
+.mermaid-svg-box svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 .image-preview-container { display: none; position: relative; margin-bottom: 8px; align-self: flex-start; margin-left: auto; margin-right: auto; width: 100%; max-width: 1400px; }
 #imgPreview { max-height: 80px; border-radius: 12px; }
 .remove-img-btn { position: absolute; top: -6px; left: 70px; background: #ef4444; color: #fff; border: none; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; }

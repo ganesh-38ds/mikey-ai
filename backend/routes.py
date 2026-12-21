@@ -556,6 +556,7 @@ import re
 def strip_markdown_for_tts(text: str) -> str:
     if not text:
         return ""
+    text = re.sub(r'```mermaid[\s\S]*?```', '', text, flags=re.I)
     text = re.sub(r'!\[[^\]]*\]\([^)]+\)', '', text)
     text = re.sub(r'https?://\S+', '', text)
     text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
@@ -1298,11 +1299,58 @@ def _has_any_term(msg_lower: str, terms: list[str]) -> bool:
     return False
 
 
+_KNOWLEDGE_STUDY_TERMS = [
+    "geeksforgeeks", "gfg", "greeks for greeks", "w3school", "w3schools", "tutorial", "documentation",
+    "syllabus", "concept", "concepts", "architecture", "flowchart", "flow chart", "er diagram",
+    "uml", "class diagram", "sequence diagram", "schema", "pipeline", "lifecycle", "workflow",
+    "spark", "apache spark", "pyspark", "hadoop", "hdfs", "mapreduce", "kafka", "docker", "kubernetes",
+    "k8s", "react", "angular", "vue", "node", "django", "flask", "fastapi", "spring boot",
+    "sql", "mysql", "postgres", "mongodb", "dbms", "normalization", "acid", "operating system",
+    "deadlock", "paging", "osi model", "tcp", "udp", "http", "dns", "networking",
+    "data structure", "data structures", "algorithm", "algorithms", "linked list", "binary tree", "bst",
+    "oops", "polymorphism", "inheritance", "compiler", "neural network", "machine learning", "deep learning",
+    "transformer", "rag", "git",
+]
+
+
+def _clean_knowledge_query(msg: str) -> str:
+    """Normalize educational/diagram prompt into a clean topic query for resource search."""
+    q = re.sub(
+        r'\b(?:picture|pic|image|diagram|flowchart|flow\s*chart|geeksforgeeks|greeks\s*for\s*greeks|gfg|w3schools?|google|resource|resources|explain|show\s+me|please|plz)\b',
+        ' ',
+        msg or '',
+        flags=re.I,
+    )
+    q = re.sub(r'\s+', ' ', q).strip(" ?!.,:")
+    if q.lower().startswith("spark"):
+        q = "Apache " + q
+    return q or (msg or "").strip()
+
+
+def is_knowledge_or_diagram_query(msg: str) -> bool:
+    """Return True when the user asks a technical/CS knowledge, diagram, or educational resource question."""
+    if not msg:
+        return False
+    raw = msg.strip()
+    if re.match(r'^/(?:imagine|draw|img)\b', raw, re.I):
+        return False
+    lower = raw.lower()
+    if _has_any_term(lower, _KNOWLEDGE_STUDY_TERMS):
+        return True
+    if _has_any_term(lower, ["diagram", "flowchart", "flow chart", "architecture"]) and not _has_any_term(lower, ["house", "building", "villa", "interior", "palace"]):
+        return True
+    if _has_any_term(lower, ["resource", "resources", "wikipedia", "w3school", "w3schools", "geeksforgeeks", "greeks for greeks"]):
+        return True
+    return False
+
+
 def extract_image_gen_intent(msg: str) -> Optional[dict]:
     """Detect free image-generation requests or capability questions across EN, TE, and Tenglish."""
     if not msg:
         return None
     raw = msg.strip()
+    if is_knowledge_or_diagram_query(raw):
+        return None
     raw_norm = re.sub(r'\blogoo+\b', 'logo', raw, flags=re.I)
     raw_norm = re.sub(r'\bpicc+\b', 'pic', raw_norm, flags=re.I)
     raw_norm = re.sub(r'\b(?:imge|imag)\b', 'image', raw_norm, flags=re.I)
@@ -1545,7 +1593,7 @@ async def api_generate_image(request: Request):
 
 def resolve_image_followup_intent(req: ChatRequest, intent_info: dict) -> dict:
     """If the user just generated an image and sends a short follow-up noun (e.g. 'fish'), route it to image generation."""
-    if getattr(req, "image_url", None) or intent_info.get("intent") != "GENERAL":
+    if getattr(req, "image_url", None) or intent_info.get("intent") != "GENERAL" or is_knowledge_or_diagram_query(req.message):
         return intent_info
     history = getattr(req, "history", None) or []
     if not history:
@@ -1645,6 +1693,16 @@ def universal_intent_router(msg: str):
             "requires_live_data": False,
             "category": "image_generation",
             "query": img_gen["prompt"],
+        }
+
+    # 2c. Knowledge, Architecture Diagrams & Educational Resources (Google / GeeksforGeeks / W3Schools / Wikipedia)
+    if is_knowledge_or_diagram_query(msg):
+        return {
+            "intent": "KNOWLEDGE_DIAGRAM",
+            "language": lang,
+            "requires_live_data": True,
+            "category": "knowledge",
+            "query": _clean_knowledge_query(msg),
         }
 
     # 3. Explicit Time, Current, & Recency Indicators
@@ -1960,10 +2018,118 @@ def fetch_duckduckgo_news_or_text(query: str, max_results: int = 4) -> list:
         print(f"DuckDuckGo search error: {e}")
         return fetch_google_news_rss(query, max_items=max_results)
 
+def _fetch_bing_edu_links(query: str, max_results: int = 3) -> list:
+    """Search Bing HTML (decoding u=a1 redirect links) and keep authoritative technical/learning URLs."""
+    allowed_domains = (
+        "geeksforgeeks.org", "w3schools.com", "wikipedia.org", "apache.org",
+        "docs.python.org", "developer.mozilla.org", "tutorialspoint.com", "javatpoint.com",
+        "learn.microsoft.com", "cloud.google.com", "databricks.com", "ibm.com",
+    )
+    results = []
+    try:
+        hdrs = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        r = httpx.get(
+            "https://www.bing.com/search",
+            params={"q": f"{query} geeksforgeeks w3schools", "mkt": "en-US"},
+            headers=hdrs,
+            timeout=4.0,
+            follow_redirects=True,
+        )
+        if r.status_code != 200:
+            return []
+        for block in re.findall(r'<li class="b_algo"[\s\S]*?</li>', r.text):
+            m = re.search(r'<h2[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>', block)
+            if not m:
+                continue
+            href, raw_title = m.group(1), re.sub(r'<[^>]+>', '', m.group(2)).strip()
+            if "bing.com/ck/" in href:
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(href.replace("&amp;", "&")).query)
+                u_val = (qs.get("u") or [""])[0]
+                if u_val.startswith("a1"):
+                    b64 = u_val[2:] + "=" * (-len(u_val[2:]) % 4)
+                    try:
+                        href = base64.urlsafe_b64decode(b64).decode("utf-8", errors="ignore")
+                    except Exception:
+                        pass
+            low_href = href.lower()
+            if not href.startswith("http") or not any(dom in low_href for dom in allowed_domains):
+                continue
+            m_desc = re.search(r'<p[^>]*>([\s\S]*?)</p>', block)
+            desc = re.sub(r'<[^>]+>', '', m_desc.group(1)).strip() if m_desc else ""
+            src_name = "GeeksforGeeks" if "geeksforgeeks.org" in low_href else ("W3Schools" if "w3schools.com" in low_href else "Web Reference")
+            results.append({
+                "title": html.unescape(raw_title),
+                "source": src_name,
+                "snippet": html.unescape(desc)[:350],
+                "pubDate": "Study Resource",
+                "link": href,
+            })
+            if len(results) >= max_results:
+                break
+    except Exception as e:
+        print(f"Edu link search error: {e}")
+    return results
+
+
+def fetch_educational_resources(query: str) -> list:
+    """Gather Wikipedia, GeeksforGeeks, W3Schools, and Google Study resources for technical questions."""
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return []
+
+    combined = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_wiki = pool.submit(fetch_wikipedia_search, clean_q, 2)
+        f_edu = pool.submit(_fetch_bing_edu_links, clean_q, 3)
+        for fut in (f_edu, f_wiki):
+            try:
+                res = fut.result(timeout=4.5)
+                if res:
+                    combined.extend(res)
+            except Exception:
+                pass
+
+    enc = urllib.parse.quote_plus(clean_q)
+    curated = [
+        {
+            "title": f"{clean_q} — GeeksforGeeks Articles",
+            "source": "GeeksforGeeks",
+            "snippet": f"GeeksforGeeks tutorials, architecture notes, and examples for {clean_q}.",
+            "pubDate": "Study Resource",
+            "link": f"https://www.geeksforgeeks.org/search/?gq={enc}",
+        },
+        {
+            "title": f"{clean_q} — W3Schools Reference",
+            "source": "W3Schools",
+            "snippet": f"W3Schools interactive examples and syntax reference for {clean_q}.",
+            "pubDate": "Study Resource",
+            "link": f"https://www.google.com/search?q=site%3Aw3schools.com+{enc}",
+        },
+        {
+            "title": f"{clean_q} — Google Search Resources",
+            "source": "Google Search",
+            "snippet": f"Google study guides and official documentation for {clean_q}.",
+            "pubDate": "Study Resource",
+            "link": f"https://www.google.com/search?q={enc}",
+        },
+    ]
+    existing_hosts = {item.get("source", "").lower() for item in combined}
+    for c in curated:
+        if c["source"].lower() not in existing_hosts or len(combined) < 4:
+            combined.append(c)
+    return combined[:6]
+
+
 def fetch_realtime_knowledge(query: str, category: str = "general", lang: str = "en", include_deep: bool = True) -> list:
     """
     Unified Cascading Real-Time Knowledge Engine with 60s TTL cache & parallel execution.
     """
+    if category == "knowledge":
+        return fetch_educational_resources(query)
+
     if category == "weather" or any(w in query.lower() for w in ["weather", "temperature", "వాతావరణం", "vaatavaranam"]):
         weather_res = fetch_weather_direct(query)
         if weather_res:
@@ -2105,6 +2271,16 @@ def call_ai_chat_stream(prompt_or_messages, system_instruction, history=None, ma
 
     yield "I apologize, but I am having trouble connecting right now. Please try again in a moment."
 
+def _get_knowledge_diagram_instruction() -> str:
+    return (
+        "\n\nKNOWLEDGE & DIAGRAM MODE:\n"
+        "- Give a clear, accurate technical/study explanation with key components and step-by-step flow.\n"
+        "- Include ONE valid Mermaid diagram inside a ```mermaid code fence (e.g. flowchart TD or flowchart LR) illustrating the architecture, pipeline, or concept visually.\n"
+        "- Keep Mermaid node syntax strictly valid: use simple IDs like A[\"Driver Program (SparkContext)\"] --> B[\"Cluster Manager\"]; do NOT put double quotes or HTML tags inside node labels.\n"
+        "- NEVER invent markdown image URLs (`![...](...)`); verified GeeksforGeeks, W3Schools, Wikipedia, and Google resource links are attached automatically."
+    )
+
+
 @app.post("/chat")
 def chat(req: ChatRequest, request: Request):
     start_ms = int(time.time() * 1000)
@@ -2171,6 +2347,9 @@ def chat(req: ChatRequest, request: Request):
             elif intent == "HEALTH":
                 system += "\n\nThe user is asking for health/lifestyle advice. IMPORTANT: Do not present medical diagnosis as certainty. Provide general information, acknowledge uncertainty, and recommend professional medical care when appropriate."
 
+        if intent == "KNOWLEDGE_DIAGRAM":
+            system += _get_knowledge_diagram_instruction()
+
         print(f"[DEBUG] LLM SUMMARY: executing...")
 
         reply = call_ai_chat(
@@ -2182,6 +2361,13 @@ def chat(req: ChatRequest, request: Request):
             temperature=0.4 if effective_lang == "tenglish" else 0.5,
             image_ocr_text=req.image_ocr_text,
         )
+
+        if intent == "KNOWLEDGE_DIAGRAM" and req_live and locals().get("live_data") and not getattr(req, "voice_mode", False):
+            sources_text = "\n\n**Sources:**\n"
+            for n in live_data[:4]:
+                if n.get("link"):
+                    sources_text += f"- [{n.get('source', 'Resource')}: {(n.get('title') or '')[:48]}]({n['link']})\n"
+            reply += sources_text
 
         if user and req.thread_id:
             save_chat_message(user["id"], req.thread_id, "user", req.message, req.image_url)
@@ -2244,6 +2430,9 @@ async def stream_chat(req: ChatRequest, request: Request):
                 "\n\nNOTE: Live web search returned no articles for this exact query right now. "
                 "NEVER say you lack web access or internet capability; politely ask the user to retry or specify a topic/region."
             )
+
+    if intent == "KNOWLEDGE_DIAGRAM":
+        system += _get_knowledge_diagram_instruction()
 
     if not req_live:
         if intent == "ANIME_RECOMMENDATION":
