@@ -545,6 +545,18 @@ class MikeyAppTests(unittest.TestCase):
             if os.path.exists(saved_p):
                 os.remove(saved_p)
 
+        # Non-square Pollinations "Busy right now" placeholder banners must be rejected by _save_generated_image_bytes
+        rect_img = Image.new('RGB', (640, 480), color=(250, 240, 210))
+        rect_buf = io.BytesIO()
+        rect_img.save(rect_buf, format='JPEG', quality=95)
+        self.assertIsNone(routes._save_generated_image_bytes(rect_buf.getvalue() + (b'\x00' * 2500), "image/jpeg", require_square=True))
+
+        # /api/generate-image retry endpoint reuses generate_free_image
+        with patch('backend.routes.generate_free_image', return_value=('/uploads/gen_retry.jpg', 'cute puppy')):
+            retry_resp = self.client.post('/api/generate-image', json={'prompt': 'cute puppy'})
+        self.assertEqual(retry_resp.status_code, 200)
+        self.assertEqual(retry_resp.json()['url'], '/uploads/gen_retry.jpg')
+
         # Follow-up noun ("fish") right after an image generation routes cleanly to HF FLUX engine
         with patch('backend.routes._generate_via_hf_flux', return_value='/uploads/gen_flux_test.jpg'):
             fu_resp = self.client.post('/stream_chat', json={

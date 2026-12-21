@@ -148,15 +148,52 @@ function setLang(lang, persist = true) {
   }
 }
 
-function retryGeneratedImg(btnEl, baseSrc) {
+function checkGeneratedImgLoaded(imgEl) {
+  // We always request 512x512 square; Pollinations "Busy right now" placeholder is non-square
+  if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0 && imgEl.naturalWidth !== imgEl.naturalHeight) {
+    handleGeneratedImgError(imgEl);
+  }
+}
+
+async function retryGeneratedImg(btnEl, baseSrc) {
   const wrap = btnEl.closest('.generated-img-wrap');
+  const bubble = btnEl.closest('.bot-bubble');
   if (!wrap) return;
+
+  btnEl.disabled = true;
+  btnEl.textContent = '⏳ Retrying...';
+
+  let nextUrl = '';
+  const promptMatch = bubble ? (bubble.innerText || '').match(/Prompt:\s*(.+)/i) : null;
+  const promptText = promptMatch ? promptMatch[1].trim() : '';
+  if (promptText) {
+    try {
+      const res = await fetch('/api/generate-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: promptText }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.url) nextUrl = data.url;
+      }
+    } catch (_) {}
+  }
+
   const img = document.createElement('img');
   img.className = 'generated-chat-img';
   img.alt = 'Generated Image';
+  img.onload = function() { checkGeneratedImgLoaded(this); };
   img.onerror = function() { handleGeneratedImgError(this); };
-  const sep = baseSrc.includes('?') ? '&' : '?';
-  img.src = baseSrc + sep + 'seed=' + Math.floor(Math.random() * 9999999);
+
+  if (nextUrl) {
+    img.src = nextUrl;
+    const dlLink = bubble ? bubble.querySelector('.download-img-btn') : null;
+    if (dlLink && dlLink.tagName === 'A') dlLink.href = nextUrl;
+  } else {
+    const sep = baseSrc.includes('?') ? '&' : '?';
+    img.src = baseSrc + sep + 'seed=' + Math.floor(Math.random() * 9999999);
+  }
   wrap.replaceChildren(img);
 }
 
@@ -215,7 +252,7 @@ function formatMarkdown(text) {
     html = html.replace(/<table[\s\S]*?<\/table>/g, '<div style="max-width: 100%; overflow-x: auto;">$&</div>');
     // Style generated images and download pills inside chat bubbles
     html = html.replace(/<img([^>]*)src="([^"]+)"([^>]*)>/gi, function(match, pre, src, post) {
-      return `<div class="generated-img-wrap"><img${pre}src="${src}"${post} class="generated-chat-img" loading="lazy" onerror="handleGeneratedImgError(this)" /></div>`;
+      return `<div class="generated-img-wrap"><img${pre}src="${src}"${post} class="generated-chat-img" loading="lazy" onload="checkGeneratedImgLoaded(this)" onerror="handleGeneratedImgError(this)" /></div>`;
     });
     html = html.replace(/<a([^>]*)href="([^"]+)"([^>]*)>\s*Download Image\s*<\/a>/gi,
       '<a$1href="$2"$3 download="mikey-image.jpg" target="_blank" rel="noopener noreferrer" class="download-img-btn">⬇ Download Image</a>'

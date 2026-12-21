@@ -1435,23 +1435,28 @@ def _refine_image_prompt(raw_prompt: str) -> str:
     return clean
 
 
-def _save_generated_image_bytes(raw_bytes: bytes, content_type: str = "") -> Optional[str]:
-    """Persist generated image bytes into UPLOAD_DIR (converting WebP to universal JPEG when PIL is available)."""
+def _save_generated_image_bytes(raw_bytes: bytes, content_type: str = "", require_square: bool = False) -> Optional[str]:
+    """Persist generated image bytes into UPLOAD_DIR (converting WebP to JPEG and rejecting non-square busy banners)."""
     if not raw_bytes or len(raw_bytes) < 2000:
         return None
     ctype = (content_type or "").lower()
     ext = "png" if "png" in ctype else ("webp" if "webp" in ctype else "jpg")
     out_bytes = raw_bytes
-    if ext == "webp":
+    if ext == "webp" or require_square:
         try:
             from PIL import Image
-            im = Image.open(BytesIO(raw_bytes)).convert("RGB")
-            buf = BytesIO()
-            im.save(buf, format="JPEG", quality=92)
-            out_bytes = buf.getvalue()
-            ext = "jpg"
+            im = Image.open(BytesIO(raw_bytes))
+            if require_square and im.size[0] != im.size[1]:
+                print(f"Rejected non-square placeholder image ({im.size[0]}x{im.size[1]})")
+                return None
+            if ext == "webp":
+                buf = BytesIO()
+                im.convert("RGB").save(buf, format="JPEG", quality=92)
+                out_bytes = buf.getvalue()
+                ext = "jpg"
         except Exception:
-            pass
+            if require_square:
+                return None
     fname = f"gen_{uuid.uuid4().hex}.{ext}"
     fpath = os.path.join(UPLOAD_DIR, fname)
     with open(fpath, "wb") as fh:
@@ -1465,7 +1470,8 @@ def _generate_via_hf_flux(refined_prompt: str) -> Optional[str]:
         return None
     base = "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer"
     try:
-        with httpx.Client(timeout=18.0, follow_redirects=True) as client:
+        flux_timeout = httpx.Timeout(connect=8.0, read=26.0, write=8.0, pool=8.0)
+        with httpx.Client(timeout=flux_timeout, follow_redirects=True) as client:
             r = client.post(
                 base,
                 json={"data": [refined_prompt, random.randint(0, 2147483647), True, 512, 512, 4]},
@@ -1517,7 +1523,7 @@ def generate_free_image(user_prompt: str) -> tuple[str, str]:
                 r = client.get(pollinations_url, headers={"User-Agent": "Mozilla/5.0 MikeyAI/1.0"})
             ctype = (r.headers.get("content-type") or "").lower()
             if r.status_code == 200 and ctype.startswith("image/"):
-                saved = _save_generated_image_bytes(r.content, ctype)
+                saved = _save_generated_image_bytes(r.content, ctype, require_square=True)
                 if saved:
                     return saved, refined
         except Exception as err:
@@ -1525,6 +1531,16 @@ def generate_free_image(user_prompt: str) -> tuple[str, str]:
 
     # Engine 3: Direct keyless Pollinations URL for browser-side loading
     return pollinations_url, refined
+
+
+@app.post("/api/generate-image")
+async def api_generate_image(request: Request):
+    body = await request.json()
+    prompt = (body.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="Prompt is required")
+    url, refined = await asyncio.to_thread(generate_free_image, prompt)
+    return {"url": url, "prompt": refined}
 
 
 def resolve_image_followup_intent(req: ChatRequest, intent_info: dict) -> dict:
