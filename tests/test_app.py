@@ -254,6 +254,21 @@ class MikeyAppTests(unittest.TestCase):
         teng_inst = routes.get_language_instruction('tenglish')
         self.assertIn('Neeku em help kavali?', teng_inst)
         self.assertIn('cheyyali (not cheyalsu)', teng_inst)
+        self.assertTrue(routes._is_refusal_or_stuck_greeting('assistant', 'Nenu Mikey. Neeku em help kavali?'))
+        self.assertTrue(routes._is_refusal_or_stuck_greeting('assistant', 'Hi! Nenu Mikey. Neeku em help kavali?'))
+        self.assertFalse(routes._is_refusal_or_stuck_greeting('assistant', 'Domain name okkate raste saripodu, hosting kuda kavali.'))
+        self.assertFalse(routes._is_refusal_or_stuck_greeting('user', 'Nenu Mikey. Neeku em help kavali?'))
+
+        from backend.models import ChatRequest
+        dedup_req = ChatRequest(
+            message='only domain raste saripotundi',
+            history=[],
+            lang='tenglish',
+            system_prompt='You are Mikey.\n\nCRITICAL LANGUAGE INSTRUCTION (TENGLISH / TELUGU TRANSLITERATION):\n- Use "Hi! Nenu Mikey. Neeku em help kavali?"'
+        )
+        assembled = routes.build_base_system_prompt(dedup_req, None, 'tenglish')
+        self.assertEqual(assembled.count('Neeku em help kavali?'), 1)
+        self.assertEqual(assembled.count('CRITICAL LANGUAGE INSTRUCTION (TENGLISH'), 1)
 
         self.client.post('/signup', json={'username': 'tenguser', 'password': 'password123'})
         prefs = self.client.post('/preferences', json={'lang': 'tenglish', 'tts_enabled': True, 'voice_input_enabled': True})

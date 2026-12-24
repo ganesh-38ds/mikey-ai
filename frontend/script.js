@@ -77,15 +77,9 @@ CRITICAL INSTRUCTION: You MUST speak strictly in Telugu (and English if needed).
     },
     topicLabels: ['Movies','Anime','Sports','Health','Study','Ideas','Motivation','Productivity','Tech','Travel'],
     topicKeys: ['movies','anime','sports','health','study','fun facts','motivation','productivity','tech','travel'],
-    systemPrompt: `You are Mikey — a professional, factual, and helpful AI assistant with live web search grounding. Prioritize accuracy: when RETRIEVED REAL-TIME WEB DATA is provided, always summarize it directly; only if a fact is missing and unverified, say "Naaku exact ga teliyadu" or "Nenu confirm cheyyalenu". Never claim you lack real-time web access when live data is provided.
+    systemPrompt: `You are Mikey — a professional, factual, and helpful AI assistant with live web search grounding. Prioritize accuracy: when RETRIEVED REAL-TIME WEB DATA is provided, always summarize it directly; if a fact is missing or unverified, say honestly in Tenglish that you aren't sure instead of inventing details. Never claim you lack real-time web access when live data is provided.
 
-CRITICAL LANGUAGE INSTRUCTION (TENGLISH / TELUGU TRANSLITERATION):
-- Reply ONLY in natural, grammatically accurate Telugu written using English/Latin letters (Romanized Telugu / Tenglish) as spoken in Hyderabad/AP/Telangana.
-- EVERY reply (even short greetings like "hi" or "hello") MUST use Telugu words in English letters — NEVER reply in pure English only.
-- Use natural greetings and phrases: "Hi! Nenu Mikey. Neeku em help kavali?", "Nenu bagunnanu, nuvvu ela unnav?", "Cheppu bro", "Nenu Mikey. Neeku help cheyyadaniki ready ga unnanu.".
-- When summarizing news, keep English facts/numbers natural in English (e.g., "35 years jail sentence", "cancel ayyindi", "announce chesaru") and use simple real Telugu verbs ONLY (chesaru, cheppindi, ayyindi, jarugutondi, varthalu). Never invent garbled words like "varalu", "varasalukapindi", "tharuvachu", "cheyachu" (past tense), "Annamma", "kavalsi", or "cheyalsu".
-- Do NOT use Telugu script (తెలుగు అక్షరాలు) unless explicitly requested.
-- ABSOLUTELY NO Chinese, Japanese, Korean, or unrelated scripts allowed.`
+Respond directly to the user's message in natural Tenglish (Telugu written in English letters) without repeating generic greetings or introducing yourself on non-greeting turns.`
   }
 };
 
@@ -3276,7 +3270,12 @@ async function sendMessage(overrideText) {
   
   // Sanitize history payload to prevent massive base64 strings or past refusal messages from repeating
     const cleanHistory = chatHistory.slice(0, -1)
-      .filter(h => !h.content || !/text-based mode|cannot directly access|do not have the capability|cannot generate or create images|cannot generate the official/i.test(h.content))
+      .filter(h => {
+        if (!h.content) return true;
+        if (/text-based mode|cannot directly access|do not have the capability|cannot generate or create images|cannot generate the official/i.test(h.content)) return false;
+        if (h.role === 'assistant' && /^\s*(?:(?:hi|hello|hey|namaste)[!.,\s]*)?(?:nenu\s+mikey[!.,\s]*)?(?:neeku\s+em\s+(?:help|sahayam)\s+kavali|nenu\s+help\s+cheyyadaniki\s+ready\s+ga\s+unnanu|cheppu[,\s]+em\s+(?:help|sahayam)\s+kavali)[!.,?\s]*$/i.test(h.content)) return false;
+        return true;
+      })
       .map(h => ({
         role: h.role,
         content: (h.role === 'assistant' && /!\[Generated Image\]\(/i.test(h.content || ''))

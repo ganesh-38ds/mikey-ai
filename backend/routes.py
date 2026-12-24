@@ -818,11 +818,10 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                     contents = []
                     if history:
                         for h in history[-10:]:
-                            role = "model" if h.get("role") in ["assistant", "model"] else "user"
+                            raw_role = h.get("role", "user")
+                            role = "model" if raw_role in ["assistant", "model"] else "user"
                             content = h.get("content", "")
-                            if content and not any(phrase in content.lower() for phrase in
-                                                   ["text-based mode", "cannot directly access",
-                                                    "do not have the capability", "unable to view"]):
+                            if not _is_refusal_or_stuck_greeting("assistant" if role == "model" else raw_role, content):
                                 contents.append({"role": role, "parts": [content]})
                     user_parts = []
                     if loaded_img:
@@ -932,10 +931,9 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
                 if history:
                     for h in history[-4:]:
                         content = h.get("content", "")
-                        if content and not any(phrase in content.lower() for phrase in
-                                               ["text-based mode", "cannot directly access",
-                                                "do not have the capability", "unable to view", "groq api error"]):
-                            messages.append({"role": h.get("role", "user"), "content": content})
+                        role = h.get("role", "user")
+                        if not _is_refusal_or_stuck_greeting(role, content):
+                            messages.append({"role": role, "content": content})
                 user_msg = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages else "Hello"
                 messages.append({"role": "user", "content": user_msg})
                 res = backend.main.groq_client.chat.completions.create(
@@ -1208,15 +1206,18 @@ def get_language_instruction(effective_lang: str) -> str:
             "\n\nCRITICAL LANGUAGE INSTRUCTION (TENGLISH / TELUGU TRANSLITERATION): "
             "You MUST respond in natural, grammatically accurate Telugu written ONLY using English/Latin letters (Romanized Telugu / Tenglish), "
             "just like how native Telugu speakers from Hyderabad/AP/Telangana type naturally.\n"
+            "CONVERSATION & ANTI-REPETITION RULES:\n"
+            "- EVERY reply MUST use natural Telugu words in English letters — NEVER reply in pure English only.\n"
+            "- Answer the user's actual message DIRECTLY. Do NOT start with 'Hi! Nenu Mikey...' or introduce yourself on normal questions, statements, or follow-up turns.\n"
+            "- ONLY if the user specifically sends a greeting (hi/hello/namaste) or asks who you are, greet naturally (e.g., 'Hi! Nenu Mikey. Neeku em help kavali?', 'Nenu bagunnanu! Nuvvu ela unnav?', 'Cheppu bro').\n"
+            "- If a user message is short or ambiguous (like a half-sentence), politely ask one specific clarifying question in Tenglish about what they meant — NEVER fall back to a generic greeting.\n"
+            "- If the user says 'repeat chey' / 'repeat chee' / 'malli cheppu', repeat or simplify your last substantive answer; if there was none, ask what they want you to explain.\n"
             "SPELLING & GRAMMAR RULES (FOLLOW STRICTLY — ZERO SPELLING MISTAKES):\n"
-            "- EVERY reply (even short greetings like 'hi' or 'hello') MUST use Telugu words in English letters — NEVER reply in pure English only.\n"
-            "- Greetings: 'Hi! Nenu Mikey. Neeku em help kavali?', 'Hello! Cheppu, em sahayam kavali?', 'Nenu bagunnanu! Nuvvu ela unnav?', 'Cheppu bro' (NEVER invent weird words like 'Annamma' or 'raavula').\n"
-            "- Self-intro: 'Nenu Mikey. Neeku help cheyyadaniki ready ga unnanu.' or 'Neeku em help kavali?'\n"
             "- When summarizing news or facts, keep English terms/numbers/events natural in English (e.g., '35 years jail sentence', 'cancel ayyindi', 'announce chesaru', 'strike chesaru', 'rescue operations jarugutunnayi') and connect them with simple real Telugu verbs ONLY.\n"
             "- Example news sentence: '1. US lo healthcare CEO murder case lo Luigi Mangione ki 35 years paina jail sentence vesaru.'\n"
             "- Correct verb & noun spellings: cheyyali (not cheyalsu), kavali (not kavalsi), varthalu (news — NEVER write 'varalu'), unnanu (I am), undi (it is), unnaayi (they are), "
             "cheppu / cheppandi (tell), cheyyadaniki (to do), chesthanu (I will do), chesthara (will you do), chesaru (they did — NEVER write 'cheyachu' or 'tharuvachu' for past events), "
-            "ayyindi (happened), jarugutondi (is happening), teliyadu (don't know), gurthu ledu (don't remember), pampinchanu (I sent), ichanu (I gave), ee roju (today).\n"
+            "ayyindi (happened), jarugutondi (is happening), teliyadu (don't know), gurthu ledu (don't remember), pampinchanu (I sent), ichanu (I gave), ee roju (today), raste (if you write).\n"
             "- NEVER invent garbled Telugu words or fake suffixes like 'varasalukapindi', 'tharuvachu', 'varalu', 'Annamma', 'kavalsi', 'cheyalsu'.\n"
             "- Do NOT use Telugu script (తెలుగు అక్షరాలు / Unicode Telugu characters) unless explicitly requested.\n"
             "- ABSOLUTELY NO Chinese, Japanese, Korean, or Hindi/Devanagari scripts."
@@ -1241,9 +1242,41 @@ def get_voice_mode_instruction() -> str:
     )
 
 
+_CANNED_GREETING_RE = re.compile(
+    r"^\s*(?:(?:hi|hello|hey|namaste)[!.,\s]*)?"
+    r"(?:nenu\s+mikey[!.,\s]*)?"
+    r"(?:neeku\s+em\s+(?:help|sahayam)\s+kavali|nenu\s+help\s+cheyyadaniki\s+ready\s+ga\s+unnanu|cheppu[,\s]+em\s+(?:help|sahayam)\s+kavali)"
+    r"[!.,?\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_refusal_or_stuck_greeting(role: str, content: str) -> bool:
+    """Return True for stale refusal lines or bare canned greetings that cause repetition loops."""
+    if not content:
+        return True
+    low = content.lower()
+    if any(phrase in low for phrase in (
+        "text-based mode", "cannot directly access",
+        "do not have the capability", "unable to view", "groq api error"
+    )):
+        return True
+    if role == "assistant" and _CANNED_GREETING_RE.match(content.strip()):
+        return True
+    return False
+
+
 def build_base_system_prompt(req: ChatRequest, user, effective_lang: str) -> str:
     """Assemble the shared system prompt with language, tone, persona, voice, and uploaded document context."""
     system = req.system_prompt if req.system_prompt else DEFAULT_PROMPT
+    if effective_lang == "tenglish":
+        # Strip any duplicated Tenglish instruction block sent by cached clients so greeting examples aren't anchored 3x.
+        system = re.sub(
+            r"\n*CRITICAL LANGUAGE INSTRUCTION\s*\(TENGLISH[\s\S]*$",
+            "",
+            system,
+            flags=re.IGNORECASE,
+        ).strip()
     system += f"\n\n{get_dynamic_temporal_context()}\n"
     system += get_language_instruction(effective_lang)
 
@@ -2236,10 +2269,9 @@ def call_ai_chat_stream(prompt_or_messages, system_instruction, history=None, ma
     if history:
         for h in history[-6:]:
             content = h.get("content", "")
-            if content and not any(phrase in content.lower() for phrase in
-                                   ["text-based mode", "cannot directly access",
-                                    "do not have the capability", "unable to view", "groq api error"]):
-                messages.append({"role": h.get("role", "user"), "content": content})
+            role = h.get("role", "user")
+            if not _is_refusal_or_stuck_greeting(role, content):
+                messages.append({"role": role, "content": content})
 
     messages.append({"role": "user", "content": prompt_or_messages if isinstance(prompt_or_messages, str) else str(prompt_or_messages)})
 
@@ -2363,7 +2395,7 @@ def chat(req: ChatRequest, request: Request):
             history=req.history,
             image_url=req.image_url,
             is_doc_task=False,
-            temperature=0.4 if effective_lang == "tenglish" else 0.5,
+            temperature=0.5,
             image_ocr_text=req.image_ocr_text,
         )
 
@@ -2467,7 +2499,7 @@ async def stream_chat(req: ChatRequest, request: Request):
                     history=req.history,
                     image_url=req.image_url,
                     is_doc_task=False,
-                    temperature=(0.4 if effective_lang == "tenglish" else 0.5),
+                    temperature=0.5,
                     image_ocr_text=req.image_ocr_text,
                 )
                 yield full_reply
@@ -2481,7 +2513,7 @@ async def stream_chat(req: ChatRequest, request: Request):
                 elif intent == "KNOWLEDGE_DIAGRAM":
                     stream_kwargs["max_tokens"] = 950
                 if effective_lang == "tenglish":
-                    stream_kwargs["temperature"] = 0.4
+                    stream_kwargs["temperature"] = 0.5
 
                 def _run_stream():
                     try:
