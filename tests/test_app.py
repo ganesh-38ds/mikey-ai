@@ -520,9 +520,25 @@ class MikeyAppTests(unittest.TestCase):
         self.assertEqual(routes.extract_image_gen_intent("generate an image of cute blue robot")["prompt"], "cute blue robot")
         self.assertEqual(routes.extract_image_gen_intent("generate bmw car")["prompt"], "bmw car")
         self.assertEqual(routes.extract_image_gen_intent("free fire logoo generate please")["prompt"], "free fire logo")
+        self.assertEqual(routes.extract_image_gen_intent("cat image generate chee")["prompt"], "cat")
+        self.assertEqual(routes.extract_image_gen_intent("cat pic pettu")["prompt"], "cat")
+        self.assertEqual(routes.extract_image_gen_intent("generate chee cute dog")["prompt"], "cute dog")
         self.assertEqual(routes.extract_image_gen_intent("oka lion bomma geeyi")["intent"], "IMAGE_GENERATION")
         self.assertIsNone(routes.extract_image_gen_intent("how to generate images in python"))
         self.assertIsNone(routes.extract_image_gen_intent("create a reminder for tomorrow"))
+
+        # Verify _call_groq_text_with_fallback cascades across Groq models cleanly
+        mock_groq = MagicMock()
+        mock_choice = MagicMock()
+        mock_choice.message.content = "Fallback model worked."
+        mock_groq.chat.completions.create.side_effect = [
+            Exception("qwen busy"),
+            MagicMock(choices=[mock_choice]),
+        ]
+        with patch('backend.main.groq_client', mock_groq):
+            res = routes._call_groq_text_with_fallback([{"role": "user", "content": "hi"}])
+        self.assertEqual(res, "Fallback model worked.")
+        self.assertEqual(mock_groq.chat.completions.create.call_args.kwargs['model'], 'openai/gpt-oss-20b')
 
         # Capability reply over /stream_chat
         cap_resp = self.client.post('/stream_chat', json={'message': 'can you generate images', 'lang': 'en', 'history': []})

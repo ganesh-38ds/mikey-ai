@@ -737,6 +737,28 @@ def generate_fallback_vision_report(img, user_prompt="", blip_caption="", pre_oc
         return "Live AI Vision could not inspect this image right now. Please try again."
 
 
+def _call_groq_text_with_fallback(messages: list, max_tokens: int = 700, temperature: float = 0.4) -> Optional[str]:
+    """Call Groq text completion with ordered fallback across active free Groq models."""
+    import backend.main
+    if not backend.main.groq_client:
+        return None
+    for model_name in ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+        try:
+            eff_tokens = max(max_tokens, 650) if model_name.startswith("openai/gpt-oss") else max_tokens
+            res = backend.main.groq_client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                max_tokens=eff_tokens,
+                temperature=temperature,
+            )
+            txt = (res.choices[0].message.content or "").strip()
+            if txt:
+                return txt
+        except Exception as err:
+            print(f"Groq text fallback ({model_name}): {err}")
+    return None
+
+
 def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=None, image_url=None, is_doc_task=False, temperature: float = 0.5, image_ocr_text: Optional[str] = None):
     loaded_img = None
     blip_caption = ""
@@ -853,19 +875,16 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
     # ── Step 2: Groq Vision / Text Fallback ────────────────────────────────────
     if backend.main.groq_client:
         if is_doc_task:
-            try:
-                res = backend.main.groq_client.chat.completions.create(
-                    model="qwen/qwen3.8-27b",
-                    messages=[
-                        {"role": "system", "content": system_instruction},
-                        {"role": "user", "content": prompt_or_messages}
-                    ],
-                    max_tokens=1000,
-                    temperature=0.4,
-                )
-                return res.choices[0].message.content
-            except Exception as groq_err:
-                print(f"Groq API (Doc) error: {groq_err}")
+            doc_reply = _call_groq_text_with_fallback(
+                [
+                    {"role": "system", "content": system_instruction},
+                    {"role": "user", "content": prompt_or_messages},
+                ],
+                max_tokens=1000,
+                temperature=0.4,
+            )
+            if doc_reply:
+                return doc_reply
         elif img_data_url or image_url:
             vision_src = img_data_url or image_url
             user_msg = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages \
@@ -904,48 +923,36 @@ def call_ai_chat(prompt_or_messages, system_instruction=DEFAULT_PROMPT, history=
             if loaded_img or (image_ocr_text and image_ocr_text.strip()):
                 ocr_text = (_extract_ocr_text_local(loaded_img) if loaded_img else "") or (image_ocr_text or "").strip()
                 if ocr_text and len(ocr_text.strip()) >= 5:
-                    try:
-                        ocr_prompt = (
-                            f"The user uploaded an image and asked: {user_msg}\n\n"
-                            f"Here is the exact text extracted from the uploaded image:\n"
-                            f"\"\"\"\n{ocr_text[:6000]}\n\"\"\"\n\n"
-                            f"Analyze and answer clearly using these details. Do NOT mention pixel dimensions or RGB colors."
-                        )
-                        res = backend.main.groq_client.chat.completions.create(
-                            model="qwen/qwen3.8-27b",
-                            messages=[
-                                {"role": "system", "content": system_instruction},
-                                {"role": "user", "content": ocr_prompt},
-                            ],
-                            max_tokens=700,
-                            temperature=0.4,
-                        )
-                        reply = (res.choices[0].message.content or "").strip()
-                        if reply:
-                            return reply
-                    except Exception as ocr_llm_err:
-                        print(f"Groq OCR-summary error: {ocr_llm_err}")
+                    ocr_prompt = (
+                        f"The user uploaded an image and asked: {user_msg}\n\n"
+                        f"Here is the exact text extracted from the uploaded image:\n"
+                        f"\"\"\"\n{ocr_text[:6000]}\n\"\"\"\n\n"
+                        f"Analyze and answer clearly using these details. Do NOT mention pixel dimensions or RGB colors."
+                    )
+                    reply = _call_groq_text_with_fallback(
+                        [
+                            {"role": "system", "content": system_instruction},
+                            {"role": "user", "content": ocr_prompt},
+                        ],
+                        max_tokens=700,
+                        temperature=0.4,
+                    )
+                    if reply:
+                        return reply
         else:
-            try:
-                messages = [{"role": "system", "content": system_instruction}]
-                if history:
-                    for h in history[-4:]:
-                        content = h.get("content", "")
-                        role = h.get("role", "user")
-                        if not _is_refusal_or_stuck_greeting(role, content):
-                            messages.append({"role": role, "content": content})
-                user_msg = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages else "Hello"
-                messages.append({"role": "user", "content": user_msg})
-                res = backend.main.groq_client.chat.completions.create(
-                    model="qwen/qwen3.8-27b",
-                    messages=messages,
-                    max_tokens=500,
-                    temperature=temperature,
-                )
-                return res.choices[0].message.content or "Mikey is ready. Please type your message."
-            except Exception as groq_err:
-                print(f"Groq API error: {groq_err}")
-                return f"Groq API Error: {groq_err}"
+            messages = [{"role": "system", "content": system_instruction}]
+            if history:
+                for h in history[-4:]:
+                    content = h.get("content", "")
+                    role = h.get("role", "user")
+                    if not _is_refusal_or_stuck_greeting(role, content):
+                        messages.append({"role": role, "content": content})
+            user_msg = prompt_or_messages if isinstance(prompt_or_messages, str) and prompt_or_messages else "Hello"
+            messages.append({"role": "user", "content": user_msg})
+            reply = _call_groq_text_with_fallback(messages, max_tokens=500, temperature=temperature)
+            if reply:
+                return reply
+            return "Mikey is temporarily busy. Please try again in a moment."
 
     # ── Step 3: Local OCR / Honest Vision Fallback ──────────────────────────────
     if loaded_img or (image_ocr_text and image_ocr_text.strip()):
@@ -1401,7 +1408,8 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
 
     visual_nouns = r'(?:images?|pictures?|photos?|pics?|art|artwork|illustrations?|portraits?|logos?|wallpapers?|posters?|avatars?|cartoons?|paintings?|sketches?|drawings?|bomma)'
     gen_verbs = r'(?:generate|create|draw|paint|sketch|render|illustrate|design|make)'
-    te_verbs = r'(?:generate|create|make|draw|geeyi|cheyyi|chey|cheyi|chestava|banao)'
+    te_verbs = r'(?:generate|create|make|draw|geeyi|geyyi|geeyandi|cheyyi|chey|cheyi|chee|che|chei|cheyyandi|chestava|ivvu|icheyyi|pettu|veyi|banao)'
+    polite_te_suffix = r'(?:please|plz|bro|mikey|cheyyi|chey|cheyi|chee|che|chei|cheyyandi|ivvu|pettu)'
     non_visual_pattern = (
         r'\b(?:summary|report|essay|article|story|poem|song|lyrics|joke|email|mail|letter|message|reply|response|'
         r'text|paragraph|notes?|outline|plan|schedule|timetable|roadmap|resume|cv|cover|quiz|test|questions?|answers?|'
@@ -1416,7 +1424,7 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
     en_m = re.match(
         rf'^(?:(?:hey|hi|hello)\s+)?(?:mikey[,\s]+)?'
         rf'(?:please\s+|plz\s+|can\s+(?:you|u)\s+|could\s+(?:you|u)\s+|will\s+you\s+|would\s+you\s+|do\s+you\s+|are\s+(?:you|u)\s+able\s+to\s+)*'
-        rf'{gen_verbs}\s+(?:me\s+)?(?:an?\s+)?(?:free\s+|ai\s+)*'
+        rf'{gen_verbs}\s+(?:(?:chee|che|cheyyi|chey|cheyyandi)\s+)?(?:me\s+)?(?:an?\s+)?(?:free\s+|ai\s+)*'
         rf'{visual_nouns}(?:\s+(?:of|for|about|showing|with|:|-)\s*(.*)|\s+(.*))?\s*[?!.]*$',
         raw_norm,
         re.I,
@@ -1431,7 +1439,7 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
             prompt_part = tail
     else:
         suffix_m = re.match(
-            rf'^(?:oka\s+)?(.+?)\s+{te_verbs}(?:\s+(?:please|plz|bro|mikey|cheyyi|chey))?\s*[?!.]*$',
+            rf'^(?:oka\s+)?(.+?)\s+{te_verbs}(?:\s+{polite_te_suffix})*\s*[?!.]*$',
             raw_norm,
             re.I,
         )
@@ -1440,11 +1448,12 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
             raw_norm,
             re.I,
         )
-        if te_after_m and te_after_m.group(1).strip(" ?!.,:").lower() not in {"please", "plz", "bro", "mikey", "cheyyi", "chey"}:
+        if te_after_m and te_after_m.group(1).strip(" ?!.,:").lower() not in {"please", "plz", "bro", "mikey", "cheyyi", "chey", "cheyi", "chee", "che", "chei", "cheyyandi"}:
             prompt_part = te_after_m.group(1).strip(" ?!.,:")
         elif suffix_m:
             cand = suffix_m.group(1).strip(" ?!.,:")
-            cand_cleaned = re.sub(r'\s+(?:image|photo|pic|picture|bomma)$', '', cand, flags=re.I).strip()
+            cand_cleaned = re.sub(r'\s+(?:generate|create|make|draw|image|photo|pic|picture|bomma)$', '', cand, flags=re.I).strip()
+            cand_cleaned = re.sub(r'\s+(?:image|photo|pic|picture|bomma)$', '', cand_cleaned, flags=re.I).strip()
             has_visual = bool(re.search(rf'\b{visual_nouns}\b', cand, re.I))
             if cand_cleaned and (has_visual or not re.search(non_visual_pattern, cand.lower())):
                 prompt_part = cand_cleaned
@@ -1452,7 +1461,7 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
             direct_m = re.match(
                 r'^(?:(?:hey|hi|hello)\s+)?(?:mikey[,\s]+)?'
                 r'(?:please\s+|plz\s+|can\s+(?:you|u)\s+|could\s+(?:you|u)\s+)*'
-                r'(generate|draw|paint|sketch|render|illustrate)\s+(?:me\s+)?(.+?)\s*[?!.]*$',
+                r'(generate|draw|paint|sketch|render|illustrate)\s+(?:(?:chee|che|cheyyi|chey|cheyyandi)\s+)?(?:me\s+)?(.+?)\s*[?!.]*$',
                 raw_norm,
                 re.I,
             )
@@ -1466,7 +1475,7 @@ def extract_image_gen_intent(msg: str) -> Optional[dict]:
         return None
 
     prompt_part = re.sub(r'^(?:of|for|about|showing|with|me|oka|nuvvu|nv)\s+', '', prompt_part, flags=re.I).strip(" ?!.,:")
-    prompt_part = re.sub(r'\s+(?:please|plz|bro|mikey|for free|free)\s*$', '', prompt_part, flags=re.I).strip(" ?!.,:")
+    prompt_part = re.sub(r'\s+(?:please|plz|bro|mikey|for free|free|chee|che|chey|cheyyi|cheyyandi)$', '', prompt_part, flags=re.I).strip(" ?!.,:")
 
     generic_fillers = {"", "it", "one", "something", "anything", "this", "that", "image", "images", "picture", "pictures", "photo", "photos", "pic", "pics", "nuvvu", "nv"}
     if prompt_part.lower() in generic_fillers:
